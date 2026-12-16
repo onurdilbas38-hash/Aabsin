@@ -1,0 +1,31 @@
+name: 1 Code prüfen
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pruefen:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Projekt erzeugen
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: App übersetzen
+        run: |
+          set -o pipefail
+          xcodebuild build -project Aabsin.xcodeproj -scheme Aabsin \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log | grep -E "error:|BUILD"
+      - name: Fehler zusammenfassen
+        if: failure()
+        run: |
+          {
+            echo "### Diese Meldungen an Claude schicken"
+            echo '```'
+            grep -E "error:" build.log | sort -u | head -60 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
