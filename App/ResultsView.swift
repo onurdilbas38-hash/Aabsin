@@ -1,0 +1,393 @@
+import MapKit
+import SwiftUI
+
+struct ResultsView: View {
+    var query: RouteQuery
+    var time: TimeChoice
+
+    @Environment(AppStore.self) private var store
+    @Environment(LocationService.self) private var location
+    @State private var items: [Itinerary] = []
+    @State private var direct: Itinerary?
+    @State private var earlier: String?
+    @State private var later: String?
+    @State private var origin: String?
+    @State private var loading = false
+    @State private var loadingMore = false
+    @State private var failure: String?
+
+    var body: some View {
+        Screen {
+            if let failure {
+                ErrorCard(message: failure) { Task { await load() } }
+            }
+            if loading && items.isEmpty {
+                ProgressView("Verbindungen werden gesucht").padding(.top, 60)
+            } else if items.isEmpty && direct == nil && failure == nil {
+                Card { Text("Keine Verbindung gefunden. Wähle eine andere Zeit oder ein Ziel in der Nähe.") }
+            }
+            if !items.isEmpty { moreButton("Frühere", cursor: earlier, later: false) }
+            if let direct {
+                Card {
+                    Label("Zu Fuß \(Clock.duration(seconds: direct.duration))", systemImage: "figure.walk")
+                        .font(.headline)
+                }
+            }
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                NavigationLink(value: RoutePage.journey(item, query)) {
+                    JourneyRow(itinerary: item)
+                }
+                .buttonStyle(.plain)
+            }
+            if !items.isEmpty {
+                moreButton("Spätere", cursor: later, later: true)
+                DataSource()
+            }
+        }
+        .navigationTitle(query.to.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                FavoriteButton(isOn: store.isFavorite(query)) { store.toggle(query) }
+            }
+        }
+        .refreshable { await load() }
+        .task { if items.isEmpty { await load() } }
+    }
+
+    @ViewBuilder
+    private func moreButton(_ title: String, cursor: String?, later isLater: Bool) -> some View {
+        if let cursor, !cursor.isEmpty {
+            Button(title) { Task { await more(cursor, later: isLater) } }
+                .buttonStyle(.glass)
+                .disabled(loadingMore)
+        }
+    }
+
+    private func value(of endpoint: Endpoint) async throws -> String {
+        switch endpoint {
+        case .place(let place): return place.apiValue
+        case .current:
+            let point = try await location.current()
+            return "\(point.lat),\(point.lon)"
+        }
+    }
+
+    private func load() async {
+        loading = true
+        failure = nil
+        defer { loading = false }
+        do {
+            let from = try await value(of: query.from)
+            let to = try await value(of: query.to)
+            let answer = try await TransitAPI.shared.plan(from: from, to: to, time: time,
+                                                          localOnly: store.data.localOnly)
+            origin = from
+            items = answer.itineraries.filter { !$0.transitLegs.isEmpty }
+            direct = answer.direct?.min { $0.duration < $1.duration }
+            earlier = answer.previousPageCursor
+            later = answer.nextPageCursor
+        } catch is CancellationError {
+            return
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+
+    private func more(_ cursor: String, later isLater: Bool) async {
+        guard let origin else { return }
+        loadingMore = true
+        defer { loadingMore = false }
+        do {
+            let to = try await value(of: query.to)
+            let answer = try await TransitAPI.shared.plan(from: origin, to: to, time: time,
+                                                          localOnly: store.data.localOnly, cursor: cursor)
+            let new = answer.itineraries.filter { !$0.transitLegs.isEmpty && !items.contains($0) }
+            if isLater {
+                items += new
+                later = answer.nextPageCursor
+            } else {
+                items = new + items
+                earlier = answer.previousPageCursor
+            }
+            failure = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+}
+
+struct JourneyView: View {
+    var itinerary: Itinerary
+    var query: RouteQuery
+
+    @Environment(AppModel.self) private var model
+    @Environment(TripTracker.self) private var tracker
+    @State private var starting = false
+
+    private var canStart: Bool {
+        itinerary.startTime.timeIntervalSinceNow < TripTracker.earliestStart && itinerary.endTime > Date()
+            && !itinerary.isCancelled
+    }
+
+    var body: some View {
+        Screen {
+            JourneyMap(itinerary: itinerary)
+                .frame(height: 220)
+                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("\(Clock.time(itinerary.startTime)) – \(Clock.time(itinerary.endTime))")
+                        .font(.title2.weight(.semibold))
+                        .monospacedDigit()
+                    JourneyBand(itinerary: itinerary)
+                    Text(summary).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            Button {
+                starting = true
+                Task {
+                    await tracker.start(itinerary, destination: query.to.title)
+                    starting = false
+                    model.showTrip = true
+                }
+            } label: {
+                Label("Reise begleiten", systemImage: "bell.and.waves.left.and.right.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.glassProminent)
+            .disabled(!canStart || starting)
+            if !canStart {
+                Text(blockedReason)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Card { LegList(itinerary: itinerary) }
+            DataSource()
+        }
+        .navigationTitle(query.to.title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var blockedReason: String {
+        if itinerary.isCancelled { return "Diese Verbindung fällt ganz oder teilweise aus." }
+        if itinerary.endTime < Date() { return "Diese Verbindung ist schon vorbei." }
+        return "Begleiten geht ab vier Stunden vor der Abfahrt."
+    }
+
+    private var summary: String {
+        let transfers = itinerary.transfers == 0 ? "ohne Umstieg"
+            : itinerary.transfers == 1 ? "1 Umstieg" : "\(itinerary.transfers) Umstiege"
+        return Clock.duration(seconds: Int(itinerary.endTime.timeIntervalSince(itinerary.startTime))) + ", " + transfers
+    }
+}
+
+struct JourneyMap: View {
+    var itinerary: Itinerary
+    var showsUser = false
+
+    var body: some View {
+        Map(initialPosition: .automatic) {
+            ForEach(Array(itinerary.legs.enumerated()), id: \.offset) { _, leg in
+                MapPolyline(coordinates: leg.path.map(\.clCoordinate))
+                    .stroke(lineColor(leg), style: lineStyle(leg))
+            }
+            if let last = itinerary.legs.last {
+                Marker(last.to.displayName, systemImage: "flag.fill", coordinate: last.to.coordinate.clCoordinate)
+            }
+            if showsUser { UserAnnotation() }
+        }
+        .mapStyle(.standard(pointsOfInterest: .excludingAll))
+    }
+
+    private func lineColor(_ leg: Leg) -> Color {
+        leg.isTransit ? Color(hex: leg.colorHex) : Color.secondary
+    }
+
+    private func lineStyle(_ leg: Leg) -> StrokeStyle {
+        StrokeStyle(lineWidth: leg.isTransit ? 5 : 3, lineCap: .round, lineJoin: .round,
+                    dash: leg.isTransit ? [] : [2, 6])
+    }
+}
+
+extension GeoPoint {
+    var clCoordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: lat, longitude: lon) }
+}
+
+extension StopPlace {
+    /// Die Schnittstelle nennt Start und Ziel ohne Haltestelle „START“ und „END“.
+    var displayName: String {
+        switch name {
+        case "START": return "Start"
+        case "END": return "Ziel"
+        default: return name
+        }
+    }
+}
+
+struct LegList: View {
+    var itinerary: Itinerary
+    @State private var open: Set<Int> = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(itinerary.legs.enumerated()), id: \.offset) { i, leg in
+                if leg.isTransit {
+                    transit(leg, index: i)
+                } else {
+                    walk(leg, index: i)
+                }
+            }
+        }
+    }
+
+    private func walk(_ leg: Leg, index: Int) -> some View {
+        let check = itinerary.transferChecks.first { index > $0.arrivingLeg && index < $0.departingLeg }
+        return HStack(spacing: 12) {
+            Color.clear.frame(width: 44, height: 1)
+            VStack(spacing: 4) {
+                ForEach(0..<4, id: \.self) { _ in
+                    Circle().fill(Color.secondary.opacity(0.5)).frame(width: 4, height: 4)
+                }
+            }
+            .frame(width: 12)
+            VStack(alignment: .leading, spacing: 2) {
+                Label(walkText(leg), systemImage: "figure.walk")
+                if let check, check.status != .ok {
+                    Text(check.status == .missed ? "Anschluss klappt voraussichtlich nicht"
+                         : "Nur \(max(0, Int(check.available / 60))) min Umsteigezeit")
+                        .foregroundStyle(Color.late)
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 10)
+    }
+
+    private func walkText(_ leg: Leg) -> String {
+        let text = "\(Clock.duration(seconds: leg.duration)) Fußweg"
+        guard let distance = leg.distance, distance >= 50 else { return text }
+        return text + ", \(Int((distance / 10).rounded()) * 10) m"
+    }
+
+    private func transit(_ leg: Leg, index: Int) -> some View {
+        let stops = leg.intermediateStops ?? []
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .trailing) {
+                timeColumn(actual: leg.startTime, planned: leg.scheduledStartTime, live: leg.realTime)
+                Spacer(minLength: 24)
+                timeColumn(actual: leg.endTime, planned: leg.scheduledEndTime, live: leg.realTime)
+            }
+            .frame(width: 44, alignment: .trailing)
+            ZStack {
+                Capsule().fill(Color(hex: leg.colorHex)).frame(width: 6)
+                VStack {
+                    stopDot(leg)
+                    Spacer()
+                    stopDot(leg)
+                }
+            }
+            .frame(width: 12)
+            VStack(alignment: .leading, spacing: 10) {
+                stopHeader(leg.from, leg: leg)
+                HStack(spacing: 8) {
+                    LineBadge(leg)
+                    Text(leg.headsign ?? "").font(.subheadline).lineLimit(2)
+                }
+                HStack(spacing: 8) {
+                    DelayLabel(minutes: leg.departureDelay, live: leg.realTime, cancelled: leg.isCancelled)
+                    if !leg.realTime && !leg.isCancelled {
+                        Text("nur Fahrplan").foregroundStyle(.secondary)
+                    }
+                }
+                .font(.footnote.weight(.medium))
+                if !stops.isEmpty { between(stops, index: index) }
+                ForEach(notes(for: leg), id: \.self) { note in
+                    Label(note, systemImage: "info.circle")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                stopHeader(leg.to, leg: leg)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 6)
+    }
+
+    @ViewBuilder
+    private func between(_ stops: [StopPlace], index: Int) -> some View {
+        Button {
+            withAnimation(.snappy) {
+                open.formSymmetricDifference([index])
+            }
+        } label: {
+            Label(stops.count == 1 ? "1 Halt dazwischen" : "\(stops.count) Halte dazwischen",
+                  systemImage: open.contains(index) ? "chevron.up" : "chevron.down")
+                .font(.footnote)
+        }
+        if open.contains(index) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(stops.enumerated()), id: \.offset) { _, stop in
+                    HStack {
+                        Text(stop.name)
+                        Spacer()
+                        if let time = stop.departure ?? stop.arrival {
+                            Text(Clock.time(time)).monospacedDigit()
+                        }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .strikethrough(stop.cancelled == true)
+                }
+            }
+        }
+    }
+
+    private func notes(for leg: Leg) -> [String] {
+        var seen = Set<String>()
+        return (leg.alerts ?? []).compactMap(\.headerText)
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+            .prefix(3).map { $0 }
+    }
+
+    private func stopDot(_ leg: Leg) -> some View {
+        Circle()
+            .fill(Color(.systemBackground))
+            .overlay(Circle().strokeBorder(Color(hex: leg.colorHex), lineWidth: 3))
+            .frame(width: 14, height: 14)
+            .padding(.vertical, 3)
+    }
+
+    private func stopHeader(_ stop: StopPlace, leg: Leg) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(stop.displayName).font(.body.weight(.semibold))
+            Spacer(minLength: 8)
+            if let track = stop.displayTrack {
+                Text(leg.transitMode.trackLabel(track))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(stop.trackChanged ? Color.late : Color.secondary)
+                    .fixedSize()
+            }
+        }
+    }
+
+    private func timeColumn(actual: Date, planned: Date, live: Bool) -> some View {
+        let delay = Clock.delayMinutes(actual: actual, planned: planned)
+        return VStack(alignment: .trailing, spacing: 0) {
+            Text(Clock.time(actual))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(live ? (delay > 0 ? Color.late : Color.onTime) : Color.primary)
+            if delay != 0 {
+                Text(Clock.time(planned)).font(.caption2).strikethrough().foregroundStyle(.secondary)
+            }
+        }
+        .monospacedDigit()
+        .fixedSize()
+    }
+}
