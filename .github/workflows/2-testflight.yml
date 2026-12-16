@@ -1,0 +1,66 @@
+name: 2 An TestFlight senden
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: testflight
+jobs:
+  testflight:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Zugangsdaten prüfen
+        env:
+          TEAM_ID: ${{ secrets.TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          for name in TEAM_ID ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8; do
+            if [ -z "${!name}" ]; then echo "::error::Das Secret $name fehlt."; exit 1; fi
+          done
+          case "$ASC_KEY_P8" in
+            *"BEGIN PRIVATE KEY"*"END PRIVATE KEY"*) ;;
+            *) echo "::error::ASC_KEY_P8 muss den ganzen Text der .p8-Datei enthalten, mit BEGIN- und END-Zeile."; exit 1 ;;
+          esac
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/key.p8"
+      - name: Projekt erzeugen
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: App übersetzen
+        run: |
+          set -o pipefail
+          xcodebuild archive -project Aabsin.xcodeproj -scheme Aabsin -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Aabsin.xcarchive" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}.${{ github.run_attempt }}" \
+            AABSIN_REPOSITORY="$GITHUB_REPOSITORY" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log | grep -E "error:|ARCHIVE"
+      - name: Signieren und hochladen
+        env:
+          TEAM_ID: ${{ secrets.TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          cp Config/ExportOptions.plist "$RUNNER_TEMP/export.plist"
+          plutil -replace teamID -string "$TEAM_ID" "$RUNNER_TEMP/export.plist"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Aabsin.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$RUNNER_TEMP/export.plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/key.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee -a build.log
+      - name: Fehler zusammenfassen
+        if: failure()
+        run: |
+          {
+            echo "### Diese Meldungen an Claude schicken"
+            echo '```'
+            grep -iE "error" build.log | sort -u | head -60 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Schlüssel löschen
+        if: always()
+        run: rm -f "$RUNNER_TEMP/key.p8"
