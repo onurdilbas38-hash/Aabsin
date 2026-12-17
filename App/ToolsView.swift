@@ -12,8 +12,13 @@ enum Reminder {
         content.body = body
         content.sound = .default
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: date.timeIntervalSinceNow, repeats: false)
-        center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
-        return true
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+        do {
+            try await center.add(request)
+            return true
+        } catch {
+            return false
+        }
     }
 }
 
