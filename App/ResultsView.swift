@@ -15,9 +15,19 @@ struct ResultsView: View {
     @State private var loading = false
     @State private var loadingMore = false
     @State private var failure: String?
+    @State private var cachedAt: Date?
 
     var body: some View {
         Screen {
+            if let cachedAt {
+                Card {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Label("Offline, Stand \(Clock.time(cachedAt))", systemImage: "wifi.slash").font(.headline)
+                        Text("Verspätungen und Ausfälle seitdem fehlen hier.").font(.subheadline)
+                        Button("Erneut versuchen") { Task { await load() } }.buttonStyle(.glass)
+                    }
+                }
+            }
             if let failure {
                 ErrorCard(message: failure) { Task { await load() } }
             }
@@ -81,16 +91,30 @@ struct ResultsView: View {
             let from = try await value(of: query.from)
             let to = try await value(of: query.to)
             let answer = try await TransitAPI.shared.plan(from: from, to: to, time: time,
-                                                          localOnly: store.data.localOnly)
+                                                          localOnly: store.data.localOnly, pace: store.data.pace)
+            cachedAt = nil
             origin = from
             items = answer.itineraries.filter { !$0.transitLegs.isEmpty }
             direct = answer.direct?.min { $0.duration < $1.duration }
             earlier = answer.previousPageCursor
             later = answer.nextPageCursor
+            loading = false
+            // Ergebnisse sofort zeigen, Live-Daten des VRR gleich danach ergänzen.
+            let shown = items
+            let live = await VRRLive.shared.enrich(shown)
+            if items == shown { items = live }
+            ResultCache.save(query, live)
         } catch is CancellationError {
             return
         } catch {
-            failure = error.localizedDescription
+            if let cached = ResultCache.find(query) {
+                items = cached.items
+                cachedAt = cached.date
+                earlier = nil
+                later = nil
+            } else {
+                failure = error.localizedDescription
+            }
         }
     }
 
@@ -101,8 +125,10 @@ struct ResultsView: View {
         do {
             let to = try await value(of: query.to)
             let answer = try await TransitAPI.shared.plan(from: origin, to: to, time: time,
-                                                          localOnly: store.data.localOnly, cursor: cursor)
-            let new = answer.itineraries.filter { !$0.transitLegs.isEmpty && !items.contains($0) }
+                                                          localOnly: store.data.localOnly, cursor: cursor,
+                                                          pace: store.data.pace)
+            let found = answer.itineraries.filter { !$0.transitLegs.isEmpty && !items.contains($0) }
+            let new = await VRRLive.shared.enrich(found)
             if isLater {
                 items += new
                 later = answer.nextPageCursor
@@ -166,6 +192,10 @@ struct JourneyView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            ShareLink(item: itinerary.shareText(to: query.to.title, now: Date())) {
+                Label("Ankunft teilen", systemImage: "square.and.arrow.up").font(.subheadline.weight(.semibold))
+            }
+            .buttonStyle(.glass)
             Card { LegList(itinerary: itinerary) }
             DataSource()
         }
@@ -232,6 +262,7 @@ extension StopPlace {
 struct LegList: View {
     var itinerary: Itinerary
     @State private var open: Set<Int> = []
+    @State private var run: RunRequest?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -243,6 +274,7 @@ struct LegList: View {
                 }
             }
         }
+        .sheet(item: $run) { RunView(request: $0) }
     }
 
     private func walk(_ leg: Leg, index: Int) -> some View {
@@ -308,6 +340,12 @@ struct LegList: View {
                 }
                 .font(.footnote.weight(.medium))
                 if !stops.isEmpty { between(stops, index: index) }
+                if let request = RunRequest(leg) {
+                    Button { run = request } label: {
+                        Label("Ganze Linie und Position", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                            .font(.footnote)
+                    }
+                }
                 ForEach(notes(for: leg), id: \.self) { note in
                     Label(note, systemImage: "info.circle")
                         .font(.footnote)

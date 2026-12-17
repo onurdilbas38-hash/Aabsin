@@ -41,6 +41,7 @@ struct TripView: View {
     @Environment(LocationService.self) private var location
     @Environment(\.dismiss) private var dismiss
     @State private var confirmStop = false
+    @State private var run: RunRequest?
 
     var body: some View {
         NavigationStack {
@@ -57,6 +58,10 @@ struct TripView: View {
                     JourneyMap(itinerary: trip, showsUser: true)
                         .frame(height: 240)
                         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    ShareLink(item: trip.shareText(to: tracker.destination, now: Date())) {
+                        Label("Ankunft teilen", systemImage: "square.and.arrow.up").font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.glass)
                     Card { LegList(itinerary: trip) }
                     Text(status).font(.caption).foregroundStyle(.secondary)
                     Button("Begleitung beenden", role: .destructive) { confirmStop = true }
@@ -119,9 +124,17 @@ struct TripView: View {
                     }
                     .font(.subheadline.weight(.medium))
                     .monospacedDigit()
+                    if let index = phase.legIndex, let request = RunRequest(trip.legs[index]) {
+                        Button { run = request } label: {
+                            Label("Fahrtverlauf mit Position", systemImage: "list.bullet.below.rectangle")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.glass)
+                    }
                 }
             }
         }
+        .sheet(item: $run) { RunView(request: $0) }
     }
 
     private func warningCard(_ text: String) -> some View {

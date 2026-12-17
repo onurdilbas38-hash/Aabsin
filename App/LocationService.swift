@@ -17,6 +17,8 @@ struct LocationFix: Equatable, Sendable {
     var point: GeoPoint
     var accuracy: Double
     var date: Date
+    /// Bewegungsrichtung in Grad, nur während du dich bewegst.
+    var course: Double?
 }
 
 @MainActor
@@ -38,8 +40,8 @@ final class LocationService: NSObject {
     }
 
     /// Einmaliger Standort. Ein Wert, der jünger als 45 Sekunden ist, wird wiederverwendet.
-    func current() async throws -> GeoPoint {
-        if let fix, Date().timeIntervalSince(fix.date) < 45, fix.accuracy < 300 { return fix.point }
+    func current(maxAge: TimeInterval = 45) async throws -> GeoPoint {
+        if let fix, Date().timeIntervalSince(fix.date) < maxAge, fix.accuracy < 300 { return fix.point }
         if denied { throw LocationError.denied }
         let id = UUID()
         return try await withCheckedThrowingContinuation { continuation in
@@ -114,7 +116,8 @@ extension LocationService: CLLocationManagerDelegate {
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let last = locations.last, last.horizontalAccuracy >= 0 else { return }
         let fix = LocationFix(point: GeoPoint(lat: last.coordinate.latitude, lon: last.coordinate.longitude),
-                              accuracy: last.horizontalAccuracy, date: last.timestamp)
+                              accuracy: last.horizontalAccuracy, date: last.timestamp,
+                              course: last.course >= 0 && last.speed > 2 ? last.course : nil)
         Task { @MainActor in self.received(fix) }
     }
 

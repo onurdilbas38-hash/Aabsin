@@ -42,6 +42,8 @@ struct AppData: Codable {
     var leaveAlert = true
     var alightAlert = true
     var transferAlert = true
+    var pace: WalkPace = .normal
+    var liftKey = ""
 }
 
 extension AppData {
@@ -65,6 +67,8 @@ extension AppData {
         read(.leaveAlert, into: &leaveAlert)
         read(.alightAlert, into: &alightAlert)
         read(.transferAlert, into: &transferAlert)
+        read(.pace, into: &pace)
+        read(.liftKey, into: &liftKey)
     }
 }
 
@@ -73,6 +77,9 @@ extension AppData {
 @Observable
 final class AppStore {
     var data: AppData { didSet { save() } }
+
+    /// Letztes Ergebnis der Aufzugsabfrage, nur zur Anzeige.
+    var liftStatus = "noch nicht abgefragt"
 
     @ObservationIgnored private let key = "aabsin.data"
 

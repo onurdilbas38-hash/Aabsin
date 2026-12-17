@@ -143,6 +143,8 @@ struct DataSource: View {
     var body: some View {
         VStack(spacing: 4) {
             Link("Fahrplandaten: Transitous und Quellen", destination: URL(string: "https://transitous.org/sources/")!)
+            Link("Live-Daten in NRW teils vom VRR. Alle Angaben ohne Gewähr.",
+                 destination: URL(string: "https://www.vrr.de")!)
             Link("Karten- und Ortsdaten: © OpenStreetMap-Mitwirkende",
                  destination: URL(string: "https://www.openstreetmap.org/copyright")!)
         }

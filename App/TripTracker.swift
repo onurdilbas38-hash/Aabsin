@@ -62,7 +62,7 @@ final class TripTracker {
         loop?.cancel()
         loop = nil
         location.stopTracking()
-        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+        clearAlerts()
         trip = nil
         alternative = nil
         warning = nil
@@ -102,10 +102,16 @@ final class TripTracker {
         self.alternative = nil
         warning = nil
         alerted = alerted.filter { !$0.hasPrefix("risk") }
-        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+        clearAlerts()
         lastFetch = .distantPast
         save()
         beginLoop()
+    }
+
+    /// Nur eigene Hinweise löschen. Erinnerungen an Termine und die letzte Fahrt bleiben.
+    private func clearAlerts() {
+        UNUserNotificationCenter.current()
+            .removePendingNotificationRequests(withIdentifiers: ["leave"] + (0..<40).map { "alight-\($0)" })
     }
 
     private func save() {
@@ -170,10 +176,11 @@ final class TripTracker {
         // Während der Abfrage kann die Reise beendet oder gewechselt worden sein.
         guard !Task.isCancelled, let latest = trip else { return }
         updateFailed = fresh.isEmpty
-        if !fresh.isEmpty {
-            trip = latest.updated(with: fresh)
-            lastUpdate = Date()
-        }
+        guard !fresh.isEmpty else { return }
+        let next = await VRRLive.shared.enrich(latest.updated(with: fresh)).keepingLive(from: latest)
+        guard !Task.isCancelled, trip == latest else { return }
+        trip = next
+        lastUpdate = Date()
     }
 
     private func finish() async {
@@ -186,7 +193,7 @@ final class TripTracker {
         loop?.cancel()
         loop = nil
         location.stopTracking()
-        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+        clearAlerts()
         self.trip = nil
         alternative = nil
         warning = nil
@@ -238,9 +245,11 @@ final class TripTracker {
         let target = goal.stopId ?? "\(goal.lat),\(goal.lon)"
         let blocked = Set(trip.legs.filter(\.isCancelled).compactMap(\.tripId))
         let found = try? await TransitAPI.shared.plan(from: origin, to: target, time: .depart(problem.time),
-                                                      localOnly: store.data.localOnly, count: 5)
+                                                      localOnly: store.data.localOnly, count: 5, pace: store.data.pace)
         guard !Task.isCancelled, self.trip != nil else { return }
-        let best = found?.itineraries
+        let options = await VRRLive.shared.enrich(found?.itineraries ?? [])
+        guard !Task.isCancelled, self.trip == trip else { return }
+        let best = options
             .filter { option in
                 !option.isCancelled && !option.transitLegs.isEmpty
                     && !option.transitLegs.contains { $0.tripId.map(blocked.contains) ?? false }

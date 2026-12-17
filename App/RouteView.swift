@@ -31,6 +31,7 @@ struct RouteView: View {
                 }
                 searchCard
                 shortcuts
+                ToolGrid()
                 routeList("Favoriten", store.data.favoriteRoutes)
                 routeList("Zuletzt gesucht", store.data.recentRoutes.filter { !store.isFavorite($0) })
                 DataSource()
@@ -40,6 +41,9 @@ struct RouteView: View {
                 switch page {
                 case .results(let query, let time): ResultsView(query: query, time: time)
                 case .journey(let itinerary, let query): JourneyView(itinerary: itinerary, query: query)
+                case .lastRide: LastRideView()
+                case .notices: NoticesView()
+                case .appointments: AppointmentsView()
                 }
             }
             .sheet(item: $picking) { field in

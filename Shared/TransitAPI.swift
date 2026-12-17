@@ -73,7 +73,7 @@ struct TransitAPI: Sendable {
         return c.url!
     }
 
-    private func get<T: Decodable>(_ url: URL, as type: T.Type) async throws -> T {
+    func get<T: Decodable>(_ url: URL, as type: T.Type) async throws -> T {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -103,7 +103,7 @@ struct TransitAPI: Sendable {
     // MARK: Abfragen
 
     static func planURL(from: String, to: String, time: TimeChoice, localOnly: Bool, cursor: String?,
-                        count: Int) -> URL {
+                        count: Int, pace: WalkPace = .normal) -> URL {
         var date: Date?
         var arriveBy = false
         switch time {
@@ -117,15 +117,17 @@ struct TransitAPI: Sendable {
             ("arriveBy", arriveBy ? "true" : "false"),
             ("numItineraries", String(count)),
             ("transitModes", localOnly ? TransitMode.localModes.joined(separator: ",") : nil),
+            ("pedestrianSpeed", pace.speed),
+            ("additionalTransferTime", pace.extraTransfer),
             ("language", "de"),
             ("pageCursor", cursor)
         ])
     }
 
     func plan(from: String, to: String, time: TimeChoice = .now, localOnly: Bool,
-              cursor: String? = nil, count: Int = 6) async throws -> PlanResponse {
+              cursor: String? = nil, count: Int = 6, pace: WalkPace = .normal) async throws -> PlanResponse {
         try await get(Self.planURL(from: from, to: to, time: time, localOnly: localOnly,
-                                   cursor: cursor, count: count), as: PlanResponse.self)
+                                   cursor: cursor, count: count, pace: pace), as: PlanResponse.self)
     }
 
     func search(_ text: String, near: GeoPoint?, stopsOnly: Bool = false) async throws -> [SavedPlace] {
@@ -138,18 +140,31 @@ struct TransitAPI: Sendable {
         return matches.map(\.savedPlace).filter { seen.insert($0.id).inserted }
     }
 
-    func departures(stopId: String, count: Int = 30) async throws -> [StopTime] {
-        try await get(Self.url("/api/v5/stoptimes", [
-            ("stopId", stopId), ("n", String(count)), ("language", "de")
+    func departures(stopId: String, count: Int = 30, includeDeparted: Bool = false) async throws -> [StopTime] {
+        let times = try await get(Self.url("/api/v5/stoptimes", [
+            ("stopId", stopId), ("n", String(count + 15)), ("time", Self.lookback), ("language", "de")
         ]), as: StopTimesResponse.self).stopTimes
+        return await Self.live(times, near: nil, includeDeparted: includeDeparted)
     }
 
-    func departures(around point: GeoPoint, radius: Int, count: Int = 60) async throws -> [StopTime] {
+    /// Etwas früher beginnen, sonst fehlen verspätete Busse, deren Planzeit schon vorbei ist.
+    private static var lookback: String { iso(Date().addingTimeInterval(-15 * 60)) }
+
+    private static func live(_ times: [StopTime], near point: GeoPoint?, includeDeparted: Bool) async -> [StopTime] {
+        let now = Date()
+        return await VRRLive.shared.enrich(times, near: point, now: now)
+            .filter { $0.departure > now.addingTimeInterval(includeDeparted ? -900 : -30) }
+            .sorted { $0.departure < $1.departure }
+    }
+
+    func departures(around point: GeoPoint, radius: Int, count: Int = 60,
+                    includeDeparted: Bool = false) async throws -> [StopTime] {
         do {
-            return try await get(Self.url("/api/v5/stoptimes", [
+            let times = try await get(Self.url("/api/v5/stoptimes", [
                 ("center", "\(point.lat),\(point.lon)"), ("radius", String(radius)),
-                ("n", String(count)), ("language", "de")
+                ("n", String(count + 30)), ("time", Self.lookback), ("language", "de")
             ]), as: StopTimesResponse.self).stopTimes
+            return await Self.live(times, near: point, includeDeparted: includeDeparted)
         } catch TransitError.server {
             // Ersatzweg: nächste Haltestellen suchen und einzeln abfragen.
             let stops = try await get(Self.url("/api/v1/reverse-geocode", [

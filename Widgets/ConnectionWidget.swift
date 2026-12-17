@@ -43,7 +43,7 @@ struct ConnectionProvider: AppIntentTimelineProvider {
         guard let plan = try? await TransitAPI.shared.plan(from: from.apiValue, to: to.apiValue, localOnly: true) else {
             return [ConnectionEntry(date: now, from: from.name, to: to.name, trips: [], message: "Gerade keine Daten")]
         }
-        let usable = plan.itineraries.filter { !$0.isCancelled && !$0.transitLegs.isEmpty }
+        let usable = await VRRLive.shared.enrich(plan.itineraries).filter { !$0.isCancelled && !$0.transitLegs.isEmpty }
         // Neuer Eintrag, sobald eine Verbindung weg ist.
         let steps = [now] + usable.map(\.startTime).filter { $0 > now }.sorted().prefix(5)
         return steps.map { date in

@@ -7,6 +7,7 @@ struct DeparturesView: View {
     @State private var failure: String?
     @State private var loading = true
     @State private var searching = false
+    @State private var showMap = false
     @State private var path: [SavedPlace] = []
 
     var body: some View {
@@ -54,10 +55,15 @@ struct DeparturesView: View {
             .navigationDestination(for: SavedPlace.self) { StationView(stop: $0) }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button { showMap = true } label: { Image(systemName: "map") }
+                        .accessibilityLabel(Text("Haltestellen auf der Karte"))
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { searching = true } label: { Image(systemName: "magnifyingglass") }
                         .accessibilityLabel(Text("Haltestelle suchen"))
                 }
             }
+            .sheet(isPresented: $showMap) { StopMapView { path = [$0] } }
             .sheet(isPresented: $searching) {
                 PlacePicker(title: "Haltestelle", allowCurrent: false, stopsOnly: true) { endpoint in
                     if case .place(let stop) = endpoint { path = [stop] }
@@ -202,9 +208,11 @@ struct StationView: View {
                             }
                         }
                     }
+                    departed(now: context.date)
                 }
-                DataSource()
             }
+            LiftSection(stopId: stop.stopId)
+            if !times.isEmpty { DataSource() }
         }
         .navigationTitle(stop.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -213,7 +221,7 @@ struct StationView: View {
                 FavoriteButton(isOn: store.isFavorite(stop: stop)) { store.toggle(stop: stop) }
             }
         }
-        .sheet(item: $selected) { DepartureDetail(time: $0, stop: stop) }
+        .sheet(item: $selected) { RunView(request: RunRequest($0)) }
         .refreshable { await load() }
         .task {
             while !Task.isCancelled {
@@ -223,12 +231,43 @@ struct StationView: View {
         }
     }
 
+    /// Für alle, die schon in der Bahn sitzen.
+    @ViewBuilder
+    private func departed(now: Date) -> some View {
+        let gone = times.filter { $0.departure <= now.addingTimeInterval(-30) && !$0.isCancelled }
+        if !gone.isEmpty {
+            SectionTitle(text: "Gerade abgefahren")
+            Card {
+                VStack(spacing: 0) {
+                    ForEach(gone.reversed(), id: \.id) { time in
+                        if time != gone.last { Divider() }
+                        Button { selected = time } label: {
+                            HStack(spacing: 10) {
+                                LineBadge(time, compact: true).frame(width: 58, alignment: .leading)
+                                Text(time.headsign ?? "").font(.subheadline.weight(.medium)).lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text("vor \(max(1, -Clock.minutes(until: time.departure, from: now))) min")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                    .fixedSize()
+                            }
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
     private func load() async {
         do {
             if let id = stop.stopId {
-                times = try await TransitAPI.shared.departures(stopId: id)
+                times = try await TransitAPI.shared.departures(stopId: id, includeDeparted: true)
             } else {
-                times = try await TransitAPI.shared.departures(around: stop.point, radius: 150, count: 30)
+                times = try await TransitAPI.shared.departures(around: stop.point, radius: 150, count: 30, includeDeparted: true)
             }
             failure = nil
         } catch is CancellationError {
@@ -237,93 +276,5 @@ struct StationView: View {
             failure = error.localizedDescription
         }
         loading = false
-    }
-}
-
-/// Verlauf einer Fahrt. Ein Tipp auf einen Halt startet die Begleitung bis dorthin.
-struct DepartureDetail: View {
-    var time: StopTime
-    var stop: SavedPlace
-
-    @Environment(\.dismiss) private var dismiss
-    @Environment(AppModel.self) private var model
-    @Environment(TripTracker.self) private var tracker
-    @Environment(LocationService.self) private var location
-    @State private var trip: Itinerary?
-    @State private var failure: String?
-
-    var body: some View {
-        NavigationStack {
-            Screen {
-                HStack(spacing: 10) {
-                    LineBadge(time)
-                    Text(time.headsign ?? "").font(.headline)
-                    Spacer()
-                }
-                .padding(.vertical, 8)
-                if let failure { ErrorCard(message: failure) { Task { await load() } } }
-                if trip == nil && failure == nil { ProgressView().padding(.top, 40) }
-                if let trip {
-                    let stops = trip.following(time)
-                    if stops.count > 1 {
-                        Text("Tippe auf deinen Ausstieg. Aabsin begleitet dich bis dorthin.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Card {
-                            VStack(spacing: 0) {
-                                ForEach(Array(stops.enumerated()), id: \.offset) { i, item in
-                                    if i > 0 { Divider() }
-                                    Button { begin(stops, until: i) } label: {
-                                        HStack {
-                                            Text(item.name)
-                                                .fontWeight(i == 0 ? .semibold : .regular)
-                                                .strikethrough(item.cancelled == true)
-                                            Spacer()
-                                            if let t = i == 0 ? item.departure : item.arrival {
-                                                Text(Clock.time(t)).monospacedDigit().foregroundStyle(.secondary)
-                                            }
-                                        }
-                                        .padding(.vertical, 11)
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(i == 0 || item.cancelled == true)
-                                }
-                            }
-                        }
-                    } else {
-                        Card { Text("Zu dieser Fahrt gibt es keine weiteren Halte.") }
-                    }
-                }
-            }
-            .navigationTitle("Fahrtverlauf")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Schließen") { dismiss() } }
-            }
-            .task { await load() }
-        }
-    }
-
-    private func load() async {
-        failure = nil
-        do {
-            trip = try await TransitAPI.shared.trip(time.tripId)
-        } catch is CancellationError {
-            return
-        } catch {
-            failure = error.localizedDescription
-        }
-    }
-
-    private func begin(_ stops: [StopPlace], until index: Int) {
-        let itinerary = Itinerary.single(time, stops: Array(stops[...index]), from: location.fix?.point)
-        let goal = stops[index].name
-        Task {
-            await tracker.start(itinerary, destination: goal)
-            dismiss()
-            model.showTrip = true
-        }
     }
 }

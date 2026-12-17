@@ -25,6 +25,9 @@ struct AabsinApp: App {
 enum RoutePage: Hashable {
     case results(RouteQuery, TimeChoice)
     case journey(Itinerary, RouteQuery)
+    case lastRide
+    case notices
+    case appointments
 }
 
 enum AppTab: Hashable { case route, departures, settings }
@@ -39,6 +42,7 @@ final class AppModel {
     var tab: AppTab = .route
     var path: [RoutePage] = []
     var showTrip = false
+    var showFinder = false
     /// Wird gesetzt, wenn „Nach Hause“ oder „Zur Arbeit“ noch keine Adresse hat.
     var setupShortcut: Shortcut?
 
@@ -126,11 +130,13 @@ struct RootView: View {
         }
         .tint(.accentColor)
         .sheet(isPresented: $model.showTrip) { TripView() }
+        .sheet(isPresented: $model.showFinder) { FinderView() }
         .sheet(item: $model.setupShortcut) { shortcut in
             PlacePicker(title: shortcut.setupTitle, allowCurrent: false) { endpoint in
                 if case .place(let place) = endpoint {
                     model.store.set(place, for: shortcut)
-                    model.go(shortcut)
+                    // In „Letzte Fahrt“ bleiben, wenn die Adresse dort gefehlt hat.
+                    if model.path != [.lastRide] { model.go(shortcut) }
                 }
             }
         }

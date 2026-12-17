@@ -58,6 +58,12 @@ extension Itinerary {
             guard copy.legs[i].isTransit, let id = copy.legs[i].tripId, let trip = trips[id] else { continue }
             copy.legs[i] = copy.legs[i].updated(with: trip)
         }
+        return copy.realigned()
+    }
+
+    /// Rückt Fußwege und Gesamtzeiten an die aktuellen Fahrten heran.
+    func realigned() -> Itinerary {
+        var copy = self
         if let first = copy.legs.firstIndex(where: \.isTransit) {
             for i in copy.legs.indices.dropFirst(first + 1) where !copy.legs[i].isTransit {
                 copy.legs[i].startTime = copy.legs[i - 1].endTime
@@ -202,20 +208,8 @@ struct StopGroup: Identifiable, Hashable, Sendable {
 // MARK: Einzelne Fahrt ab einer Haltestelle
 
 extension Itinerary {
-    /// Alle Halte ab der gewählten Abfahrt.
-    func following(_ time: StopTime) -> [StopPlace] {
-        let stops = legs.flatMap(\.allStops)
-        guard let start = stops.firstIndex(where: {
-            guard let planned = $0.scheduledDeparture else { return false }
-            return abs(planned.timeIntervalSince(time.planned)) < 30
-                && ($0.stopId == time.place.stopId
-                    || $0.coordinate.distance(to: time.place.coordinate) < 400)
-        }) else { return [] }
-        return Array(stops[start...])
-    }
-
     /// Baut aus einer Abfahrt und den Halten bis zum Ausstieg eine Reise, mit Fußweg zum Halt.
-    static func single(_ time: StopTime, stops: [StopPlace], from origin: GeoPoint?) -> Itinerary {
+    static func single(_ time: StopTime, stops: [StopPlace], from origin: GeoPoint?, now: Date = Date()) -> Itinerary {
         let first = stops[0], last = stops[stops.count - 1]
         let start = first.departure ?? time.departure
         let end = last.arrival ?? last.scheduledArrival ?? start
@@ -226,7 +220,8 @@ extension Itinerary {
                        tripId: time.tripId, routeShortName: time.routeShortName, displayName: time.displayName,
                        cancelled: time.isCancelled, intermediateStops: Array(stops.dropFirst().dropLast()))
         var legs = [ride]
-        if let origin {
+        // Wer schon im Fahrzeug sitzt, braucht keinen Fußweg zum Halt.
+        if let origin, start > now {
             let distance = origin.distance(to: first.coordinate)
             if distance > 60, distance < 3000 {
                 let seconds = Int(origin.walkingSeconds(to: first.coordinate))
