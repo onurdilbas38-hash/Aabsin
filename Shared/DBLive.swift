@@ -71,7 +71,7 @@ struct OpenBoard: Decodable, Sendable {
         let json: [String: Any] = [
             "stopPlaceOrStation": ["dhids": [dhid]],
             "timeWindow": ["timeStart": iso.string(from: start), "timeEnd": iso.string(from: end)],
-            "maxViaStops": 0, "maxEntriesPerTransportType": 60, "languages": ["deu"],
+            "maxViaStops": 0, "maxEntriesPerTransportType": 25, "languages": ["deu"],
             "includeLineColours": false, "includePlatformAccessibility": false
         ]
         return (try? JSONSerialization.data(withJSONObject: json)) ?? Data()
