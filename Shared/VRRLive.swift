@@ -10,7 +10,13 @@ import FoundationNetworking
 
 struct VRRBoard: Decodable, Sendable {
     struct Location: Decodable, Sendable {
+        struct Properties: Decodable, Sendable {
+            var platform: String?
+            var platformName: String?
+            var plannedPlatformName: String?
+        }
         var id: String?
+        var properties: Properties?
         var name: String?
         var arrivalTimePlanned: Date?
         var arrivalTimeEstimated: Date?
@@ -54,6 +60,7 @@ struct VRRBoard: Decodable, Sendable {
         var realtimeStatus: [String]?
         var transportation: Transportation?
         var onwardLocations: [Location]?
+        var previousLocations: [Location]?
         var infos: [Info]?
         /// Neues Gleis, nur bei der Deutschen Bahn bekannt.
         var platform: String?
@@ -96,6 +103,19 @@ struct VRRBoard: Decodable, Sendable {
     }
 
     /// Haltestelle ohne Steig, z. B. „de:05122:1234“ aus „de-DELFI_de:05122:1234:0:2“.
+    /// „Gleis 12“, „U-Bahn Gleis 2“ oder „Bstg. 3“ werden zu „12“, „2“, „3“.
+    static func cleanPlatform(_ raw: String?) -> String? {
+        guard var text = raw?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
+        for word in ["Gleis", "Bussteig", "Bstg.", "Steig", "Bahnsteig", "Platform"] {
+            if let range = text.range(of: word + " ", options: [.backwards, .caseInsensitive]) {
+                text = String(text[range.upperBound...])
+                break
+            }
+        }
+        text = text.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
+    }
+
     static func stopArea(_ id: String?) -> String? {
         platform(id).map { $0.split(separator: ":").prefix(3).joined(separator: ":") }
     }
@@ -137,7 +157,31 @@ struct VRRBoard: Decodable, Sendable {
 
 // MARK: Übernahme in die eigenen Daten
 
+extension VRRBoard.Location {
+    var track: String? { VRRBoard.cleanPlatform(properties?.platformName ?? properties?.platform) }
+    var plannedTrack: String? { VRRBoard.cleanPlatform(properties?.plannedPlatformName) }
+}
+
+extension StopPlace {
+    /// Übernimmt ein Gleis, falls die eigene Quelle keins kennt.
+    func fillingTrack(from place: VRRBoard.Location?) -> StopPlace {
+        guard displayTrack == nil, let place, let track = place.track ?? place.plannedTrack else { return self }
+        var copy = self
+        copy.track = track
+        copy.scheduledTrack = place.plannedTrack ?? track
+        return copy
+    }
+
+    var missesTrack: Bool { displayTrack == nil }
+}
+
 extension StopTime {
+    func fillingTrack(from event: VRRBoard.Event) -> StopTime {
+        var copy = self
+        copy.place = place.fillingTrack(from: event.location)
+        return copy
+    }
+
     func adding(_ event: VRRBoard.Event) -> StopTime {
         var copy = self
         if event.cancelled { copy.cancelled = true }
@@ -149,6 +193,30 @@ extension StopTime {
 }
 
 extension Leg {
+    var missesTracks: Bool { allStops.contains(where: \.missesTrack) }
+
+    /// Gleise aller Halte aus der VRR-Antwort, auch für schon passierte Halte.
+    func fillingTracks(from event: VRRBoard.Event, anchor: StopPlace) -> Leg {
+        let places = (event.previousLocations ?? []) + [event.location].compactMap { $0 } + (event.onwardLocations ?? [])
+        func fill(_ stop: StopPlace) -> StopPlace {
+            guard stop.missesTrack else { return stop }
+            if stop == anchor, let own = event.location { return stop.fillingTrack(from: own) }
+            let hit = places.first { place in
+                guard let planned = place.departureTimePlanned ?? place.arrivalTimePlanned,
+                      let own = stop.scheduledDeparture ?? stop.scheduledArrival,
+                      abs(planned.timeIntervalSince(own)) <= 75 else { return false }
+                guard let a = VRRBoard.stopArea(place.id), let b = VRRBoard.stopArea(stop.stopId) else { return true }
+                return a == b
+            }
+            return stop.fillingTrack(from: hit)
+        }
+        var leg = self
+        leg.from = fill(from)
+        leg.intermediateStops = intermediateStops?.map(fill)
+        leg.to = fill(to)
+        return leg
+    }
+
     /// Halt, an dem das Fahrzeug nach Fahrplan als Nächstes abfährt.
     func anchorStop(at now: Date) -> StopPlace? {
         let stops = allStops
@@ -285,7 +353,7 @@ struct VRRLive: Sendable {
     func enrich(_ times: [StopTime], near origin: GeoPoint?, now: Date = Date()) async -> [StopTime] {
         var nearest: [String: Double] = [:]
         var wanted: [String: Date] = [:]
-        for time in times where !time.realTime {
+        for time in times where !time.realTime || time.place.missesTrack {
             guard let key = Self.queryKey(time.place) else { continue }
             wanted[key] = min(wanted[key] ?? .distantFuture, time.planned.addingTimeInterval(-60))
             let distance = origin.map { $0.distance(to: time.place.coordinate) } ?? 0
@@ -304,11 +372,12 @@ struct VRRLive: Sendable {
 
     static func merge(_ times: [StopTime], _ boards: [String: VRRBoard]) -> [StopTime] {
         times.map { time in
-            guard !time.realTime, let key = queryKey(time.place),
+            guard !time.realTime || time.place.missesTrack, let key = queryKey(time.place),
                   let event = boards[key]?.match(line: time.lineName, planned: time.planned,
-                                                 headsign: time.headsign, stopId: time.place.stopId),
-                  event.hasNews else { return time }
-            return time.adding(event)
+                                                 headsign: time.headsign, stopId: time.place.stopId)
+            else { return time }
+            let live = !time.realTime && event.hasNews ? time.adding(event) : time
+            return live.fillingTrack(from: event)
         }
     }
 
@@ -331,7 +400,7 @@ struct VRRLive: Sendable {
     }
 
     private static func request(for leg: Leg, now: Date) -> (String, Date)? {
-        guard leg.isTransit, !leg.realTime, leg.endTime > now.addingTimeInterval(-900),
+        guard leg.isTransit, !leg.realTime || leg.missesTracks, leg.endTime > now.addingTimeInterval(-900),
               let anchor = leg.anchorStop(at: now), let key = queryKey(anchor),
               let planned = anchor.scheduledDeparture, planned < now.addingTimeInterval(5400) else { return nil }
         return (key, planned.addingTimeInterval(-60))
@@ -344,9 +413,10 @@ struct VRRLive: Sendable {
             guard let (key, _) = request(for: leg, now: now), let anchor = leg.anchorStop(at: now),
                   let planned = anchor.scheduledDeparture,
                   let event = boards[key]?.match(line: leg.lineName, planned: planned,
-                                                 headsign: leg.headsign, stopId: anchor.stopId),
-                  event.hasNews else { continue }
-            copy.legs[i] = leg.adding(event)
+                                                 headsign: leg.headsign, stopId: anchor.stopId)
+            else { continue }
+            let live = !leg.realTime && event.hasNews ? leg.adding(event) : leg
+            copy.legs[i] = live.fillingTracks(from: event, anchor: anchor)
         }
         return copy.realigned()
     }

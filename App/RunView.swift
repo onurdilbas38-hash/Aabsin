@@ -318,7 +318,7 @@ struct RunRow: View {
             }
             .padding(.vertical, 11)
             Spacer(minLength: 4)
-            if let track = stop.displayTrack, mode.isRail {
+            if let track = stop.displayTrack {
                 Text(mode.trackLabel(track))
                     .font(.caption)
                     .foregroundStyle(stop.trackChanged ? Color.late : Color.secondary)
