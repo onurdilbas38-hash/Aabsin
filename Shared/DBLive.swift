@@ -84,6 +84,8 @@ actor DBLive {
     static let idKey = "aabsin.db.id"
     static let secretKey = "aabsin.db.key"
     static let statusKey = "aabsin.db.status"
+    static let acceptKey = "aabsin.db.accept"
+    static let formats = ["application/vnd.de.db.ris+json", "application/json", "application/vnd.de.db.ris+json, application/json", "*/*"]
 
     private var cache: [String: (VRRBoard, Date)] = [:]
 
@@ -105,24 +107,36 @@ actor DBLive {
         guard let auth = Self.credentials, let dhid = VRRBoard.stopArea(stopId) else { return nil }
         let key = "\(dhid)|\(Int(start.timeIntervalSince1970 / 1800))"
         if let (board, date) = cache[key], Date().timeIntervalSince(date) < 30 { return board }
-        var request = URLRequest(url: Self.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        request.httpMethod = "POST"
-        request.setValue(auth.id, forHTTPHeaderField: "DB-Client-ID")
-        request.setValue(auth.key, forHTTPHeaderField: "DB-Api-Key")
-        request.setValue("application/vnd.de.db.ris+json", forHTTPHeaderField: "Accept")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = OpenBoard.body(dhid: dhid, from: start, to: end)
-        guard let (data, response) = try? await URLSession.shared.data(for: request) else {
-            Self.note("keine Antwort")
-            return nil
+        let body = OpenBoard.body(dhid: dhid, from: start, to: end)
+        // Welches Antwortformat der Server will, ist nicht sicher dokumentiert: nacheinander probieren.
+        let remembered = UserDefaults.standard.string(forKey: Self.acceptKey)
+        let formats = ([remembered] + Self.formats.map { Optional($0) }).compactMap { $0 }
+        var data = Data()
+        var code = 0
+        for format in Array(NSOrderedSet(array: formats)) as? [String] ?? formats {
+            var request = URLRequest(url: Self.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            request.httpMethod = "POST"
+            request.setValue(auth.id, forHTTPHeaderField: "DB-Client-ID")
+            request.setValue(auth.key, forHTTPHeaderField: "DB-Api-Key")
+            request.setValue(format, forHTTPHeaderField: "Accept")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+            guard let (answer, response) = try? await URLSession.shared.data(for: request) else {
+                Self.note("keine Antwort")
+                return nil
+            }
+            data = answer
+            code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 200 { UserDefaults.standard.set(format, forKey: Self.acceptKey) }
+            if code != 406 && code != 415 { break }
         }
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard code == 200 else {
+            let detail = String(decoding: data.prefix(160), as: UTF8.self)
+                .replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
             switch code {
             case 401, 403: Self.note("Client-ID oder Schlüssel falsch, oder OpenBoards nicht abonniert")
-            case 404: Self.note("Haltestelle bei der DB unbekannt")
             case 429: Self.note("zu viele Abfragen, kurz warten")
-            default: Self.note("Fehler \(code)")
+            default: Self.note("Fehler \(code)" + (detail.isEmpty ? "" : ": \(detail)"))
             }
             return nil
         }
