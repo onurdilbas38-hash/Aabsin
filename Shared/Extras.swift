@@ -43,6 +43,8 @@ struct MapTrip: Decodable, Sendable {
     var to: StopPlace
     var departure: Date
     var arrival: Date
+    var scheduledDeparture: Date?
+    var scheduledArrival: Date?
     var realTime: Bool
     var polyline: String
 }
@@ -392,6 +394,15 @@ extension TransitAPI {
         return try await get(Self.url("/api/v5/map/trips", [
             ("zoom", "18"), ("min", box.min), ("max", box.max), ("precision", "5"), ("language", "de"),
             ("startTime", Self.iso(now.addingTimeInterval(-900))), ("endTime", Self.iso(now.addingTimeInterval(120)))
+        ]), as: [MapTrip].self)
+    }
+
+    func liveTrips(center: GeoPoint, latitudeDelta: Double, longitudeDelta: Double, now: Date) async throws -> [MapTrip] {
+        let box = Self.corners(center, lat: latitudeDelta / 2, lon: longitudeDelta / 2)
+        return try await get(Self.url("/api/v5/map/trips", [
+            ("zoom", String(LiveMap.zoom(latitudeDelta: latitudeDelta))), ("min", box.min), ("max", box.max),
+            ("precision", "5"), ("language", "de"),
+            ("startTime", Self.iso(now.addingTimeInterval(-60))), ("endTime", Self.iso(now.addingTimeInterval(120)))
         ]), as: [MapTrip].self)
     }
 

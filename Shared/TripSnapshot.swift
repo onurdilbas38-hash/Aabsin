@@ -21,6 +21,8 @@ struct TripSnapshot: Codable, Hashable, Sendable {
     var live: Bool
     var arrival: Date
     var warning: String?
+    /// Zeitpunkt der letzten Live-Daten.
+    var updated: Date? = nil
 
     static func make(from trip: Itinerary, now: Date, bufferMinutes: Int, warning: String?) -> TripSnapshot {
         let phase = trip.phase(at: now, bufferMinutes: bufferMinutes)

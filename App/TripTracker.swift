@@ -41,6 +41,7 @@ final class TripTracker {
         self.store = store
         self.location = location
         location.onFix = { [weak self] fix in self?.moved(to: fix) }
+        RefreshHook.action = { [weak self] in await self?.refreshNow() }
     }
 
     // MARK: Start und Ende
@@ -94,6 +95,17 @@ final class TripTracker {
     func refreshSoon() {
         guard trip != nil else { return }
         beginLoop()
+    }
+
+    /// Sofort neue Live-Daten holen, aus der App oder der Live-Aktivität.
+    func refreshNow() async {
+        guard trip != nil else { return }
+        lastFetch = Date()
+        await fetch()
+        guard trip != nil else { return }
+        await checkConnections()
+        await updateActivity()
+        save()
     }
 
     func useAlternative() async {
@@ -177,7 +189,7 @@ final class TripTracker {
         guard !Task.isCancelled, let latest = trip else { return }
         updateFailed = fresh.isEmpty
         guard !fresh.isEmpty else { return }
-        let next = await VRRLive.shared.enrich(latest.updated(with: fresh)).keepingLive(from: latest)
+        let next = await LiveData.enrich(latest.updated(with: fresh)).keepingLive(from: latest)
         guard !Task.isCancelled, trip == latest else { return }
         trip = next
         lastUpdate = Date()
@@ -245,9 +257,9 @@ final class TripTracker {
         let target = goal.stopId ?? "\(goal.lat),\(goal.lon)"
         let blocked = Set(trip.legs.filter(\.isCancelled).compactMap(\.tripId))
         let found = try? await TransitAPI.shared.plan(from: origin, to: target, time: .depart(problem.time),
-                                                      localOnly: store.data.localOnly, count: 5, pace: store.data.pace)
+                                                      modes: store.data.modes.api, count: 5, pace: store.data.pace)
         guard !Task.isCancelled, self.trip != nil else { return }
-        let options = await VRRLive.shared.enrich(found?.itineraries ?? [])
+        let options = await LiveData.enrich(found?.itineraries ?? [])
         guard !Task.isCancelled, self.trip == trip else { return }
         let best = options
             .filter { option in
@@ -360,7 +372,8 @@ final class TripTracker {
     // MARK: Live-Aktivität
 
     private func content(for trip: Itinerary) -> ActivityContent<TripSnapshot> {
-        let state = TripSnapshot.make(from: trip, now: Date(), bufferMinutes: store.data.leaveBuffer, warning: warning)
+        var state = TripSnapshot.make(from: trip, now: Date(), bufferMinutes: store.data.leaveBuffer, warning: warning)
+        state.updated = lastUpdate
         return ActivityContent(state: state, staleDate: Date().addingTimeInterval(300))
     }
 

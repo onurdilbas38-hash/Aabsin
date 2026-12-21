@@ -122,7 +122,7 @@ struct AppointmentCard: View {
             place = target
             let answer = try await TransitAPI.shared.plan(
                 from: "\(start.lat),\(start.lon)", to: target.apiValue, time: .arrive(goal),
-                localOnly: store.data.localOnly, count: 4, pace: store.data.pace)
+                modes: store.data.modes.api, count: 4, pace: store.data.pace)
             trip = answer.itineraries
                 .filter { !$0.transitLegs.isEmpty && !$0.isCancelled && $0.startTime > Date() && $0.endTime <= goal }
                 .max { $0.startTime < $1.startTime }

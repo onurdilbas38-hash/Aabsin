@@ -42,6 +42,7 @@ struct TripView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmStop = false
     @State private var run: RunRequest?
+    @State private var refreshing = false
 
     var body: some View {
         NavigationStack {
@@ -79,6 +80,19 @@ struct TripView: View {
             .navigationTitle(tracker.destination)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        refreshing = true
+                        Task {
+                            await tracker.refreshNow()
+                            refreshing = false
+                        }
+                    } label: {
+                        if refreshing { ProgressView() } else { Image(systemName: "arrow.clockwise") }
+                    }
+                    .disabled(refreshing || tracker.trip == nil)
+                    .accessibilityLabel(Text("Live-Daten aktualisieren"))
+                }
                 ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } }
             }
         }

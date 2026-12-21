@@ -29,6 +29,14 @@ struct RunRequest: Identifiable, Hashable {
         alighting = leg.to
     }
 
+    init(_ vehicle: LiveVehicle) {
+        tripId = vehicle.id
+        line = vehicle.line
+        mode = vehicle.mode
+        colorHex = vehicle.colorHex
+        headsign = ""
+    }
+
     init(_ ride: RideCandidate) {
         tripId = ride.tripId
         line = ride.line
@@ -164,7 +172,7 @@ struct RunView: View {
     private func load() async {
         do {
             let found = try await TransitAPI.shared.trip(request.tripId)
-            let live = await VRRLive.shared.enrich(found)
+            let live = await LiveData.enrich(found)
             trip = trip.map { live.keepingLive(from: $0) } ?? live
             failure = nil
         } catch is CancellationError {
@@ -299,8 +307,8 @@ struct RunRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             times
-                .frame(width: 46, alignment: .trailing)
-                .padding(.top, 12)
+                .frame(width: 92, alignment: .trailing)
+                .padding(.top, 8)
             rail.frame(width: 30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(stop.name)
@@ -318,7 +326,7 @@ struct RunRow: View {
                     .fixedSize()
             }
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: 50)
         .opacity(state.passed(index) && !state.hasMarker(index) ? 0.5 : 1)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text(spoken))
@@ -340,19 +348,31 @@ struct RunRow: View {
     }
 
     private var times: some View {
-        let actual = isFirst ? stop.departure : (stop.arrival ?? stop.departure)
-        let planned = isFirst ? stop.scheduledDeparture : (stop.scheduledArrival ?? stop.scheduledDeparture)
-        let delay = actual.flatMap { a in planned.map { Clock.delayMinutes(actual: a, planned: $0) } } ?? 0
-        return VStack(alignment: .trailing, spacing: 0) {
-            Text(actual.map { Clock.time($0) } ?? "")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(delay > 0 ? Color.late : Color.primary)
-            if delay != 0, let planned {
-                Text(Clock.time(planned)).font(.caption2).strikethrough().foregroundStyle(.secondary)
+        VStack(alignment: .trailing, spacing: 2) {
+            if !isFirst, let arrival = stop.arrival ?? stop.scheduledArrival {
+                timeLine("an", actual: arrival, planned: stop.scheduledArrival)
+            }
+            if !isLast, let departure = stop.departure ?? stop.scheduledDeparture {
+                timeLine("ab", actual: departure, planned: stop.scheduledDeparture)
             }
         }
         .monospacedDigit()
         .fixedSize()
+    }
+
+    private func timeLine(_ label: String, actual: Date, planned: Date?) -> some View {
+        let delay = planned.map { Clock.delayMinutes(actual: actual, planned: $0) } ?? 0
+        return HStack(spacing: 3) {
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(Clock.time(actual))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(delay > 0 ? Color.late : Color.primary)
+            if delay != 0 {
+                Text(delay > 0 ? "+\(delay)" : "\(delay)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(delay > 0 ? Color.late : Color.onTime)
+            }
+        }
     }
 
     private var rail: some View {

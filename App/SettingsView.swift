@@ -37,14 +37,16 @@ struct SettingsView: View {
                     }
                 }
                 Section {
-                    Toggle("Nur Nahverkehr", isOn: $store.data.localOnly)
+                    Toggle("Bus", isOn: $store.data.modes.bus)
+                    Toggle("Nahverkehr (RE, RB, S, U, Tram)", isOn: $store.data.modes.local)
+                    Toggle("Fernverkehr (ICE, IC, Fernbus)", isOn: $store.data.modes.longDistance)
                     Picker("Tempo beim Umsteigen", selection: $store.data.pace) {
                         ForEach(WalkPace.allCases) { Text($0.title).tag($0) }
                     }
                 } header: {
                     Text("Suche")
                 } footer: {
-                    Text("Ohne ICE, IC, Nachtzug und Fernbus, passend zum Deutschlandticket. „Gemütlich“ plant langsamer und mit drei Minuten mehr je Umstieg.")
+                    Text("Gilt als Vorauswahl, du kannst es bei jeder Suche ändern. Ohne Fernverkehr passt es zum Deutschlandticket. „Gemütlich“ plant langsamer und mit drei Minuten mehr je Umstieg.")
                 }
                 Section {
                     Toggle("Jetzt losgehen", isOn: $store.data.leaveAlert)
@@ -64,6 +66,17 @@ struct SettingsView: View {
                     Text("Live-Daten vom VRR")
                 } footer: {
                     Text("Ergänzt Verspätungen, die im deutschlandweiten Fahrplandienst fehlen. Öffne Abfahrten, um den Stand zu erneuern.")
+                }
+                Section {
+                    TextField("Client-ID", text: $store.data.dbClientId)
+                        .autocorrectionDisabled()
+                    SecureField("API-Schlüssel", text: $store.data.dbApiKey)
+                    status("Letzte Abfrage", DBLive.statusKey)
+                    status("Aufzüge (FaSta)", DBLive.liftStatusKey)
+                } header: {
+                    Text("Live-Daten der Deutschen Bahn")
+                } footer: {
+                    Text("Optional. Ergänzt Verspätungen und Gleiswechsel von Zügen in ganz Deutschland. Kostenlos: Konto auf developers.deutschebahn.com anlegen, eine Anwendung erstellen, die APIs „OpenBoards“ und „FaSta“ abonnieren und Client-ID und Schlüssel hier eintragen. FaSta zeigt Aufzüge und Rolltreppen an DB-Bahnhöfen.")
                 }
                 Section {
                     TextField("Zugangsschlüssel (optional)", text: $store.data.liftKey)

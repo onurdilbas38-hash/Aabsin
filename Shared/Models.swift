@@ -196,8 +196,14 @@ enum Endpoint: Codable, Hashable, Sendable {
 struct RouteQuery: Codable, Hashable, Sendable, Identifiable {
     var from: Endpoint
     var to: Endpoint
-    var id: String { "\(from)>\(to)" }
+    /// Optionaler Zwischenhalt, nur Haltestellen.
+    var via: SavedPlace? = nil
+    /// Mindestaufenthalt am Zwischenhalt in Minuten.
+    var viaStay: Int? = nil
+
+    var id: String { "\(from)>\(via?.id ?? "")>\(to)" }
     var title: String { "\(from.title) → \(to.title)" }
+    var viaText: String? { via.map { "über \($0.name)" + ((viaStay ?? 0) > 0 ? ", \(viaStay!) min Aufenthalt" : "") } }
 }
 
 enum TimeChoice: Hashable, Sendable {

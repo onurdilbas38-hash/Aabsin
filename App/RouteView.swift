@@ -10,9 +10,11 @@ struct RouteView: View {
     @State private var timing: Timing = .now
     @State private var date = Date()
     @State private var picking: Field?
+    @State private var via: SavedPlace?
+    @State private var viaStay = 0
 
     enum Field: String, Identifiable {
-        case from, to
+        case from, to, via
         var id: String { rawValue }
     }
 
@@ -47,8 +49,14 @@ struct RouteView: View {
                 }
             }
             .sheet(item: $picking) { field in
-                PlacePicker(title: field == .from ? "Start" : "Ziel", allowCurrent: true) { endpoint in
-                    if field == .from { from = endpoint } else { to = endpoint }
+                if field == .via {
+                    PlacePicker(title: "Zwischenhalt", allowCurrent: false, stopsOnly: true) { endpoint in
+                        if case .place(let stop) = endpoint { via = stop }
+                    }
+                } else {
+                    PlacePicker(title: field == .from ? "Start" : "Ziel", allowCurrent: true) { endpoint in
+                        if field == .from { from = endpoint } else { to = endpoint }
+                    }
                 }
             }
         }
@@ -62,6 +70,10 @@ struct RouteView: View {
         }
     }
 
+    private var currentQuery: RouteQuery? {
+        to.map { RouteQuery(from: from, to: $0, via: via, viaStay: via == nil ? nil : viaStay) }
+    }
+
     private var searchCard: some View {
         Card {
             VStack(spacing: 14) {
@@ -69,20 +81,40 @@ struct RouteView: View {
                     VStack(spacing: 0) {
                         field(.from, label: "Von", value: from.title, filled: true)
                         Divider().padding(.leading, 34)
+                        if let via {
+                            viaRow(via)
+                            Divider().padding(.leading, 34)
+                        }
                         field(.to, label: "Nach", value: to?.title ?? "Ziel wählen", filled: to != nil)
                     }
-                    Button {
-                        let old = from
-                        from = to ?? .current
-                        to = old
-                    } label: {
-                        Image(systemName: "arrow.up.arrow.down")
-                            .font(.headline)
-                            .frame(width: 28, height: 28)
+                    VStack(spacing: 10) {
+                        Button {
+                            let old = from
+                            from = to ?? .current
+                            to = old
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.headline)
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.glass)
+                        .accessibilityLabel(Text("Start und Ziel tauschen"))
+                        if let query = currentQuery {
+                            FavoriteButton(isOn: store.isFavorite(query)) { store.toggle(query) }
+                        }
                     }
-                    .buttonStyle(.glass)
-                    .accessibilityLabel(Text("Start und Ziel tauschen"))
                 }
+                HStack {
+                    if via == nil {
+                        Button { picking = .via } label: {
+                            Label("Zwischenhalt", systemImage: "plus.circle").font(.subheadline)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.tint)
+                    }
+                    Spacer()
+                }
+                modeChips
                 Picker("Zeit", selection: $timing) {
                     ForEach(Timing.allCases) { Text($0.rawValue).tag($0) }
                 }
@@ -92,8 +124,7 @@ struct RouteView: View {
                         .font(.subheadline)
                 }
                 Button {
-                    guard let to else { picking = .to; return }
-                    let query = RouteQuery(from: from, to: to)
+                    guard let query = currentQuery else { picking = .to; return }
                     store.remember(query)
                     model.path = [.results(query, timeChoice)]
                 } label: {
@@ -106,6 +137,63 @@ struct RouteView: View {
             }
         }
         .onChange(of: timing) { _, _ in date = max(date, Date()) }
+    }
+
+    private func viaRow(_ stop: SavedPlace) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "smallcircle.filled.circle")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.tint)
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Über").font(.caption).foregroundStyle(.secondary)
+                Text(stop.name).font(.body.weight(.medium)).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Menu {
+                ForEach([0, 5, 10, 15, 30, 60], id: \.self) { minutes in
+                    Button(minutes == 0 ? "Kein Aufenthalt" : "\(minutes) min Aufenthalt") { viaStay = minutes }
+                }
+            } label: {
+                Text(viaStay == 0 ? "kein Halt" : "\(viaStay) min").font(.caption.weight(.semibold))
+            }
+            Button { via = nil } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Zwischenhalt entfernen"))
+        }
+        .padding(.vertical, 9)
+    }
+
+    private var modeChips: some View {
+        HStack(spacing: 8) {
+            chip("Bus", "bus.fill", \.bus)
+            chip("Nahverkehr", "tram.fill", \.local)
+            chip("Fernverkehr", "train.side.front.car", \.longDistance)
+        }
+    }
+
+    private func chip(_ title: String, _ symbol: String, _ key: WritableKeyPath<ModeFilter, Bool>) -> some View {
+        let on = store.data.modes[keyPath: key]
+        return Button {
+            var next = store.data.modes
+            next[keyPath: key].toggle()
+            // Mindestens ein Verkehrsmittel bleibt an.
+            if next.bus || next.local || next.longDistance { store.data.modes = next }
+        } label: {
+            Label(title, systemImage: symbol)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity)
+                .foregroundStyle(on ? Color.white : Color.secondary)
+                .background(on ? Color.accentColor : Color(.tertiarySystemFill), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : .isButton)
     }
 
     private func field(_ field: Field, label: String, value: String, filled: Bool) -> some View {
@@ -172,7 +260,7 @@ struct RouteView: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(query.to.title).font(.body.weight(.medium)).lineLimit(1)
-                                    Text("ab \(query.from.title)")
+                                    Text(["ab \(query.from.title)", query.viaText].compactMap { $0 }.joined(separator: " · "))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
@@ -230,15 +318,17 @@ struct PlacePicker: View {
                             Label("Aktueller Standort", systemImage: "location.fill")
                         }
                     }
-                    let saved = suggestions
-                    if !saved.isEmpty {
-                        Section("Gespeichert und zuletzt") { rows(saved) }
-                    }
+                    if !favorites.isEmpty { Section("Favoriten") { rows(favorites) } }
+                    if !recents.isEmpty { Section("Zuletzt") { rows(recents) } }
                 } else {
-                    if let message {
-                        Text(message).foregroundStyle(.secondary)
+                    let hits = favorites.filter { $0.name.localizedCaseInsensitiveContains(text) }
+                    if !hits.isEmpty { Section("Favoriten") { rows(hits) } }
+                    Section {
+                        if let message {
+                            Text(message).foregroundStyle(.secondary)
+                        }
+                        rows(results.filter { place in !hits.contains { $0.id == place.id } })
                     }
-                    rows(results)
                 }
             }
             .navigationTitle(title)
@@ -256,11 +346,17 @@ struct PlacePicker: View {
         }
     }
 
-    private var suggestions: [SavedPlace] {
-        let all = [store.data.home, store.data.work].compactMap { $0 } + store.data.favoriteStops
-            + store.data.recentPlaces
+    private var favorites: [SavedPlace] {
+        let all = [store.data.home, store.data.work].compactMap { $0 } + store.data.favoritePlaces
+            + store.data.favoriteStops
         var seen = Set<String>()
         return all.filter { (!stopsOnly || $0.kind == .stop) && seen.insert($0.id).inserted }
+    }
+
+    private var recents: [SavedPlace] {
+        store.data.recentPlaces.filter { place in
+            (!stopsOnly || place.kind == .stop) && !favorites.contains { $0.id == place.id }
+        }
     }
 
     private func rows(_ places: [SavedPlace]) -> some View {
@@ -274,9 +370,20 @@ struct PlacePicker: View {
                             Text(place.detail).font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    Spacer(minLength: 0)
                 }
+                .padding(.trailing, 40)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .overlay(alignment: .trailing) { star(place) }
+        }
+    }
+
+    @ViewBuilder
+    private func star(_ place: SavedPlace) -> some View {
+        if place.id != store.data.home?.id && place.id != store.data.work?.id {
+            FavoriteButton(isOn: store.isFavorite(place: place)) { store.toggle(place: place) }
         }
     }
 

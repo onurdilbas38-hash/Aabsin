@@ -1,3 +1,4 @@
+import AppIntents
 import ActivityKit
 import SwiftUI
 import WidgetKit
@@ -28,6 +29,7 @@ struct TripLiveActivity: Widget {
                         if let warning = snap.warning {
                             Text(warning).font(.caption).foregroundStyle(Color.late).lineLimit(2)
                         }
+                        RefreshRow(snap: snap)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 4)
@@ -135,6 +137,25 @@ struct LockScreenTrip: View {
             } else if stale {
                 Text("Öffne Aabsin für neue Live-Daten.").font(.footnote).foregroundStyle(.secondary)
             }
+            RefreshRow(snap: snap)
+        }
+    }
+}
+
+/// Knopf zum Aktualisieren und Zeit der letzten Live-Daten.
+struct RefreshRow: View {
+    var snap: TripSnapshot
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(snap.updated.map { "Live-Daten von \(Clock.time($0))" } ?? "Noch keine Live-Daten")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Button(intent: RefreshTripIntent()) {
+                Label("Aktualisieren", systemImage: "arrow.clockwise").font(.caption.weight(.semibold))
+            }
+            .tint(.accentColor)
         }
     }
 }

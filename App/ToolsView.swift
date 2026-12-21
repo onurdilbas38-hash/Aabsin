@@ -243,7 +243,7 @@ struct LastRideView: View {
             let now = Date()
             let answer = try await TransitAPI.shared.plan(
                 from: "\(point.lat),\(point.lon)", to: home.apiValue, time: .arrive(LastRide.deadline(after: now)),
-                localOnly: store.data.localOnly, pace: store.data.pace)
+                modes: store.data.modes.api, pace: store.data.pace)
             trips = LastRide.pick(answer.itineraries, now: now)
         } catch is CancellationError {
             return
@@ -328,9 +328,9 @@ struct NoticesView: View {
     private func check(_ route: RouteQuery) async -> Group {
         do {
             let from = try await value(route.from), to = try await value(route.to)
-            let answer = try await TransitAPI.shared.plan(from: from, to: to, localOnly: store.data.localOnly,
+            let answer = try await TransitAPI.shared.plan(from: from, to: to, modes: store.data.modes.api,
                                                           count: 4, pace: store.data.pace)
-            let trips = await VRRLive.shared.enrich(answer.itineraries)
+            let trips = await LiveData.enrich(answer.itineraries)
             var notices = Notice.collect(trips)
             let legs = trips.flatMap(\.transitLegs)
             let lines = Set(legs.map { VRRBoard.lineKey($0.lineName) })
@@ -390,6 +390,7 @@ struct NoticeCard: View {
 
 struct LiftSection: View {
     var stopId: String?
+    var point: GeoPoint?
     @Environment(AppStore.self) private var store
     @State private var items: [LiftStatus] = []
 
@@ -416,15 +417,23 @@ struct LiftSection: View {
             }
         }
         .task(id: stopId) {
-            guard VRRBoard.stopArea(stopId) != nil else { return }
-            do {
-                items = try await LiftService.shared.status(for: stopId, key: store.data.liftKey)
-                store.liftStatus = "verbunden"
-            } catch LiftError.keyNeeded {
-                store.liftStatus = "Zugangsschlüssel vom VRR nötig"
-            } catch {
-                if !Task.isCancelled { store.liftStatus = "gerade nicht abrufbar" }
+            var all: [LiftStatus] = []
+            if VRRBoard.stopArea(stopId) != nil {
+                do {
+                    all = try await LiftService.shared.status(for: stopId, key: store.data.liftKey)
+                    store.liftStatus = "verbunden"
+                } catch LiftError.keyNeeded {
+                    store.liftStatus = "Zugangsschlüssel vom VRR nötig"
+                } catch {
+                    if !Task.isCancelled { store.liftStatus = "gerade nicht abrufbar" }
+                }
             }
+            // Bahnhöfe der DB in ganz Deutschland, falls ein DB-Schlüssel eingetragen ist.
+            if let point, let db = await DBLive.shared.lifts(around: point) {
+                let known = Set(all.map { $0.detail.lowercased() })
+                all += db.filter { !known.contains($0.detail.lowercased()) }
+            }
+            items = all
         }
     }
 

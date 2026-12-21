@@ -30,7 +30,7 @@ enum RoutePage: Hashable {
     case appointments
 }
 
-enum AppTab: Hashable { case route, departures, settings }
+enum AppTab: Hashable { case route, departures, map, settings }
 
 @MainActor
 @Observable
@@ -123,6 +123,9 @@ struct RootView: View {
             }
             Tab("Abfahrten", systemImage: "clock.fill", value: AppTab.departures) {
                 DeparturesView()
+            }
+            Tab("Live-Karte", systemImage: "map.fill", value: AppTab.map) {
+                LiveMapView()
             }
             Tab("Einstellungen", systemImage: "gearshape.fill", value: AppTab.settings) {
                 SettingsView()

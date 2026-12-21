@@ -19,6 +19,12 @@ struct ResultsView: View {
 
     var body: some View {
         Screen {
+            if let viaText = query.viaText {
+                Label(viaText, systemImage: "smallcircle.filled.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if let cachedAt {
                 Card {
                     VStack(alignment: .leading, spacing: 12) {
@@ -58,11 +64,25 @@ struct ResultsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                Button { Task { await load() } } label: {
+                    if loading && !items.isEmpty { ProgressView() } else { Image(systemName: "arrow.clockwise") }
+                }
+                .disabled(loading)
+                .accessibilityLabel(Text("Aktualisieren"))
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 FavoriteButton(isOn: store.isFavorite(query)) { store.toggle(query) }
             }
         }
         .refreshable { await load() }
-        .task { if items.isEmpty { await load() } }
+        .task {
+            if items.isEmpty { await load() }
+            // Live-Daten jede Minute erneuern, solange die Liste offen ist.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                if !Task.isCancelled && !loading { await load() }
+            }
+        }
     }
 
     @ViewBuilder
@@ -91,7 +111,8 @@ struct ResultsView: View {
             let from = try await value(of: query.from)
             let to = try await value(of: query.to)
             let answer = try await TransitAPI.shared.plan(from: from, to: to, time: time,
-                                                          localOnly: store.data.localOnly, pace: store.data.pace)
+                                                          modes: store.data.modes.api, pace: store.data.pace,
+                                                          via: query.via?.stopId, viaStay: query.viaStay ?? 0)
             cachedAt = nil
             origin = from
             items = answer.itineraries.filter { !$0.transitLegs.isEmpty }
@@ -101,7 +122,7 @@ struct ResultsView: View {
             loading = false
             // Ergebnisse sofort zeigen, Live-Daten des VRR gleich danach ergänzen.
             let shown = items
-            let live = await VRRLive.shared.enrich(shown)
+            let live = await LiveData.enrich(shown)
             if items == shown { items = live }
             ResultCache.save(query, live)
         } catch is CancellationError {
@@ -125,10 +146,11 @@ struct ResultsView: View {
         do {
             let to = try await value(of: query.to)
             let answer = try await TransitAPI.shared.plan(from: origin, to: to, time: time,
-                                                          localOnly: store.data.localOnly, cursor: cursor,
-                                                          pace: store.data.pace)
+                                                          modes: store.data.modes.api, cursor: cursor,
+                                                          pace: store.data.pace,
+                                                          via: query.via?.stopId, viaStay: query.viaStay ?? 0)
             let found = answer.itineraries.filter { !$0.transitLegs.isEmpty && !items.contains($0) }
-            let new = await VRRLive.shared.enrich(found)
+            let new = await LiveData.enrich(found)
             if isLater {
                 items += new
                 later = answer.nextPageCursor
@@ -146,8 +168,15 @@ struct ResultsView: View {
 }
 
 struct JourneyView: View {
-    var itinerary: Itinerary
     var query: RouteQuery
+    @State private var itinerary: Itinerary
+    @State private var updated: Date?
+    @State private var refreshing = false
+
+    init(itinerary: Itinerary, query: RouteQuery) {
+        self.query = query
+        _itinerary = State(initialValue: itinerary)
+    }
 
     @Environment(AppModel.self) private var model
     @Environment(TripTracker.self) private var tracker
@@ -170,6 +199,9 @@ struct JourneyView: View {
                         .monospacedDigit()
                     JourneyBand(itinerary: itinerary)
                     Text(summary).font(.subheadline).foregroundStyle(.secondary)
+                    if let updated {
+                        Text("Live-Daten von \(Clock.time(updated))").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             Button {
@@ -201,6 +233,37 @@ struct JourneyView: View {
         }
         .navigationTitle(query.to.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { Task { await refresh() } } label: {
+                    if refreshing { ProgressView() } else { Image(systemName: "arrow.clockwise") }
+                }
+                .disabled(refreshing)
+                .accessibilityLabel(Text("Live-Daten aktualisieren"))
+            }
+        }
+        .refreshable { await refresh() }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                if !Task.isCancelled { await refresh() }
+            }
+        }
+    }
+
+    /// Holt für jede Fahrt der Verbindung den neuesten Stand.
+    private func refresh() async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        var fresh: [String: Itinerary] = [:]
+        for id in Set(itinerary.transitLegs.compactMap(\.tripId)) {
+            if let trip = try? await TransitAPI.shared.trip(id) { fresh[id] = trip }
+        }
+        let next = await LiveData.enrich(itinerary.updated(with: fresh)).keepingLive(from: itinerary)
+        guard !Task.isCancelled else { return }
+        itinerary = next
+        updated = Date()
     }
 
     private var blockedReason: String {

@@ -55,6 +55,8 @@ struct VRRBoard: Decodable, Sendable {
         var transportation: Transportation?
         var onwardLocations: [Location]?
         var infos: [Info]?
+        /// Neues Gleis, nur bei der Deutschen Bahn bekannt.
+        var platform: String?
 
         var cancelled: Bool {
             isCancelled == true || (realtimeStatus ?? []).contains { $0 == "TRIP_CANCELLED" || $0 == "DEPARTURE_CANCELLED" }
@@ -73,6 +75,8 @@ struct VRRBoard: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey { case stopEvents }
 
     var events: [Event]
+
+    init(events: [Event]) { self.events = events }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -138,6 +142,7 @@ extension StopTime {
         var copy = self
         if event.cancelled { copy.cancelled = true }
         if let delay = event.delay { copy.place.departure = planned.addingTimeInterval(delay) }
+        if let platform = event.platform { copy.place.track = platform }
         copy.realTime = true
         return copy
     }
@@ -155,6 +160,9 @@ extension Leg {
         var leg = self
         leg.realTime = true
         if event.cancelled { leg.cancelled = true }
+        if let platform = event.platform, leg.from.scheduledDeparture == leg.anchorStop(at: Date())?.scheduledDeparture {
+            leg.from.track = platform
+        }
         guard let delay = event.delay else { return leg }
 
         let onward = event.onwardLocations ?? []

@@ -211,7 +211,7 @@ struct StationView: View {
                     departed(now: context.date)
                 }
             }
-            LiftSection(stopId: stop.stopId)
+            LiftSection(stopId: stop.stopId, point: stop.point)
             if !times.isEmpty { DataSource() }
         }
         .navigationTitle(stop.name)

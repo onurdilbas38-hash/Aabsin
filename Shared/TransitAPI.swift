@@ -102,8 +102,8 @@ struct TransitAPI: Sendable {
 
     // MARK: Abfragen
 
-    static func planURL(from: String, to: String, time: TimeChoice, localOnly: Bool, cursor: String?,
-                        count: Int, pace: WalkPace = .normal) -> URL {
+    static func planURL(from: String, to: String, time: TimeChoice, modes: [String]?, cursor: String?,
+                        count: Int, pace: WalkPace = .normal, via: String? = nil, viaStay: Int = 0) -> URL {
         var date: Date?
         var arriveBy = false
         switch time {
@@ -116,7 +116,9 @@ struct TransitAPI: Sendable {
             ("time", date.map(iso)),
             ("arriveBy", arriveBy ? "true" : "false"),
             ("numItineraries", String(count)),
-            ("transitModes", localOnly ? TransitMode.localModes.joined(separator: ",") : nil),
+            ("transitModes", modes?.joined(separator: ",")),
+            ("via", via),
+            ("viaMinimumStay", via != nil && viaStay > 0 ? String(viaStay) : nil),
             ("pedestrianSpeed", pace.speed),
             ("additionalTransferTime", pace.extraTransfer),
             ("language", "de"),
@@ -124,10 +126,12 @@ struct TransitAPI: Sendable {
         ])
     }
 
-    func plan(from: String, to: String, time: TimeChoice = .now, localOnly: Bool,
-              cursor: String? = nil, count: Int = 6, pace: WalkPace = .normal) async throws -> PlanResponse {
-        try await get(Self.planURL(from: from, to: to, time: time, localOnly: localOnly,
-                                   cursor: cursor, count: count, pace: pace), as: PlanResponse.self)
+    func plan(from: String, to: String, time: TimeChoice = .now, modes: [String]?,
+              cursor: String? = nil, count: Int = 6, pace: WalkPace = .normal,
+              via: String? = nil, viaStay: Int = 0) async throws -> PlanResponse {
+        try await get(Self.planURL(from: from, to: to, time: time, modes: modes,
+                                   cursor: cursor, count: count, pace: pace,
+                                   via: via, viaStay: viaStay), as: PlanResponse.self)
     }
 
     func search(_ text: String, near: GeoPoint?, stopsOnly: Bool = false) async throws -> [SavedPlace] {
@@ -152,7 +156,7 @@ struct TransitAPI: Sendable {
 
     private static func live(_ times: [StopTime], near point: GeoPoint?, includeDeparted: Bool) async -> [StopTime] {
         let now = Date()
-        return await VRRLive.shared.enrich(times, near: point, now: now)
+        return await LiveData.enrich(times, near: point, now: now)
             .filter { $0.departure > now.addingTimeInterval(includeDeparted ? -900 : -30) }
             .sorted { $0.departure < $1.departure }
     }

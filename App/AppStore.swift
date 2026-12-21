@@ -36,7 +36,12 @@ struct AppData: Codable {
     var recentRoutes: [RouteQuery] = []
     var recentPlaces: [SavedPlace] = []
     var appearance: Appearance = .system
+    /// Nur noch zum Übernehmen alter Einstellungen.
     var localOnly = true
+    var modes = ModeFilter()
+    var favoritePlaces: [SavedPlace] = []
+    var dbClientId = ""
+    var dbApiKey = ""
     var leaveBuffer = 2
     var alightLead = 2
     var leaveAlert = true
@@ -62,6 +67,14 @@ extension AppData {
         read(.recentPlaces, into: &recentPlaces)
         read(.appearance, into: &appearance)
         read(.localOnly, into: &localOnly)
+        read(.favoritePlaces, into: &favoritePlaces)
+        read(.dbClientId, into: &dbClientId)
+        read(.dbApiKey, into: &dbApiKey)
+        if let saved = try? c.decodeIfPresent(ModeFilter.self, forKey: .modes) {
+            modes = saved
+        } else {
+            modes.longDistance = !localOnly
+        }
         read(.leaveBuffer, into: &leaveBuffer)
         read(.alightLead, into: &alightLead)
         read(.leaveAlert, into: &leaveAlert)
@@ -90,10 +103,14 @@ final class AppStore {
         } else {
             data = AppData()
         }
+        save()
     }
 
     private func save() {
         if let raw = try? JSONEncoder().encode(data) { UserDefaults.standard.set(raw, forKey: key) }
+        // Die DB-Abfrage liegt im gemeinsamen Code und liest die Schlüssel von hier.
+        UserDefaults.standard.set(data.dbClientId, forKey: DBLive.idKey)
+        UserDefaults.standard.set(data.dbApiKey, forKey: DBLive.secretKey)
     }
 
     func place(for shortcut: Shortcut) -> SavedPlace? { shortcut == .home ? data.home : data.work }
@@ -119,6 +136,21 @@ final class AppStore {
             data.favoriteStops.remove(at: i)
         } else {
             data.favoriteStops.insert(stop, at: 0)
+        }
+    }
+
+    func isFavorite(place: SavedPlace) -> Bool {
+        isFavorite(stop: place) || data.favoritePlaces.contains { $0.id == place.id }
+    }
+
+    /// Haltestellen landen auch bei den Abfahrten, andere Orte nur in der Suche.
+    func toggle(place: SavedPlace) {
+        if place.kind == .stop {
+            toggle(stop: place)
+        } else if let i = data.favoritePlaces.firstIndex(where: { $0.id == place.id }) {
+            data.favoritePlaces.remove(at: i)
+        } else {
+            data.favoritePlaces.insert(place, at: 0)
         }
     }
 

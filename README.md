@@ -49,7 +49,7 @@ Während einer Reise nutzt Aabsin den Standort im Hintergrund. Dadurch bleibt di
 
 ## Daten
 
-Aufzüge und Rolltreppen: [VRR](https://www.opendata-oepnv.de/ht/de/organisation/verkehrsverbuende/vrr/openvrr/api), CC BY 4.0.
+Zugdaten und Aufzüge der Deutschen Bahn (optional, eigener Schlüssel): DB OpenBoards und FaSta, CC BY 4.0. Aufzüge und Rolltreppen: [VRR](https://www.opendata-oepnv.de/ht/de/organisation/verkehrsverbuende/vrr/openvrr/api), CC BY 4.0.
 
 Fahrplan- und Echtzeitdaten: [Transitous](https://transitous.org/sources/). Ergänzende Echtzeitdaten in NRW: Fahrplanauskünfte des [VRR](https://www.vrr.de) über den [OpenService](https://www.opendata-oepnv.de/ht/de/organisation/verkehrsverbuende/vrr/openvrr/api), alle Angaben ohne Gewähr. Ortsdaten: © [OpenStreetMap](https://www.openstreetmap.org/copyright)-Mitwirkende.
 
