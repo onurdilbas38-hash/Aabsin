@@ -31,13 +31,15 @@ struct OpenBoard: Decodable, Sendable {
         var item: Departure?
         init(from decoder: Decoder) throws { item = try? Departure(from: decoder) }
     }
-    private enum CodingKeys: String, CodingKey { case departures }
+    private enum CodingKeys: String, CodingKey { case departures, arrivals }
 
     var departures: [Departure]
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        departures = (try c.decodeIfPresent([Lenient].self, forKey: .departures) ?? []).compactMap(\.item)
+        let list = try c.decodeIfPresent([Lenient].self, forKey: .departures)
+            ?? c.decodeIfPresent([Lenient].self, forKey: .arrivals) ?? []
+        departures = list.compactMap(\.item)
     }
 
     /// Im selben Format wie die VRR-Abfahrten, damit dieselbe Zuordnung greift.
@@ -48,14 +50,15 @@ struct OpenBoard: Decodable, Sendable {
             let t = d.transport
             let byLine = t?.line?.name ?? t?.label ?? ""
             let byNumber = (t?.category ?? "") + (t?.journeyNumber.map(String.init) ?? "")
-            let now = d.platform?.name.flatMap { $0.isEmpty ? nil : $0 }
+            let now = VRRBoard.cleanPlatform(d.platform?.name)
+            let plan = VRRBoard.cleanPlatform(d.platformSchedule?.name) ?? now
             return VRRBoard.Event(
                 location: nil, departureTimePlanned: planned,
                 departureTimeEstimated: live ? d.time : nil, isCancelled: d.cancelled,
                 realtimeStatus: nil,
                 transportation: .init(number: VRRBoard.lineKey(byLine.isEmpty ? byNumber : byLine),
                                       name: VRRBoard.lineKey(byNumber), destination: nil),
-                onwardLocations: nil, infos: nil, platform: live ? now : nil)
+                onwardLocations: nil, infos: nil, platform: live ? now : nil, plannedPlatform: plan)
         })
     }
 
@@ -81,6 +84,7 @@ struct OpenBoard: Decodable, Sendable {
 actor DBLive {
     static let shared = DBLive()
     static let url = URL(string: "https://apis.deutschebahn.com/db-api-marketplace/apis/open-boards/v1/departures")!
+    static let arrivalsURL = URL(string: "https://apis.deutschebahn.com/db-api-marketplace/apis/open-boards/v1/arrivals")!
     static let idKey = "aabsin.db.id"
     static let secretKey = "aabsin.db.key"
     static let statusKey = "aabsin.db.status"
@@ -103,9 +107,9 @@ actor DBLive {
     }
 
     /// Abfahrten einer Haltestelle in einem Zeitfenster. Zwischengespeichert für 30 Sekunden.
-    func board(stopId: String?, from start: Date, to end: Date) async -> VRRBoard? {
+    func board(stopId: String?, from start: Date, to end: Date, arrivals: Bool = false) async -> VRRBoard? {
         guard let auth = Self.credentials, let dhid = VRRBoard.stopArea(stopId) else { return nil }
-        let key = "\(dhid)|\(Int(start.timeIntervalSince1970 / 1800))"
+        let key = "\(dhid)|\(Int(start.timeIntervalSince1970 / 1800))|\(arrivals)"
         if let (board, date) = cache[key], Date().timeIntervalSince(date) < 30 { return board }
         let body = OpenBoard.body(dhid: dhid, from: start, to: end)
         // Welches Antwortformat der Server will, ist nicht sicher dokumentiert: nacheinander probieren.
@@ -114,7 +118,7 @@ actor DBLive {
         var data = Data()
         var code = 0
         for format in Array(NSOrderedSet(array: formats)) as? [String] ?? formats {
-            var request = URLRequest(url: Self.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            var request = URLRequest(url: arrivals ? Self.arrivalsURL : Self.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
             request.httpMethod = "POST"
             request.setValue(auth.id, forHTTPHeaderField: "DB-Client-ID")
             request.setValue(auth.key, forHTTPHeaderField: "DB-Api-Key")
@@ -200,6 +204,38 @@ actor DBLive {
     }
 }
 
+extension DBLive {
+    /// Holt fehlende Gleise einer Zugfahrt Halt für Halt bei der DB. Höchstens 20 Abfragen.
+    func fillTracks(_ trip: Itinerary) async -> Itinerary {
+        guard Self.isConfigured else { return trip }
+        var copy = trip
+        var asked = 0
+        for i in copy.legs.indices where copy.legs[i].isTransit && copy.legs[i].transitMode.isRail {
+            let leg = copy.legs[i]
+            func fill(_ stop: StopPlace, last: Bool) async -> StopPlace {
+                guard stop.missesTrack, asked < 20,
+                      let planned = last ? stop.scheduledArrival ?? stop.scheduledDeparture
+                                         : stop.scheduledDeparture ?? stop.scheduledArrival else { return stop }
+                asked += 1
+                guard let board = await board(stopId: stop.stopId, from: planned.addingTimeInterval(-600),
+                                              to: planned.addingTimeInterval(1800), arrivals: last),
+                      let event = OpenBoard.match(board, line: leg.lineName, planned: planned),
+                      let track = event.platform ?? event.plannedPlatform else { return stop }
+                var filled = stop
+                filled.track = track
+                filled.scheduledTrack = event.plannedPlatform ?? track
+                return filled
+            }
+            copy.legs[i].from = await fill(leg.from, last: false)
+            var middle: [StopPlace] = []
+            for stop in leg.intermediateStops ?? [] { middle.append(await fill(stop, last: false)) }
+            copy.legs[i].intermediateStops = leg.intermediateStops == nil ? nil : middle
+            copy.legs[i].to = await fill(leg.to, last: true)
+        }
+        return copy
+    }
+}
+
 /// Alle Echtzeit-Ergänzungen nacheinander: erst VRR, dann Deutsche Bahn.
 enum LiveData {
     static func enrich(_ trips: [Itinerary], now: Date = Date()) async -> [Itinerary] {
@@ -207,6 +243,11 @@ enum LiveData {
     }
 
     static func enrich(_ trip: Itinerary) async -> Itinerary { await enrich([trip])[0] }
+
+    /// Wie `enrich`, holt aber zusätzlich alle fehlenden Gleise. Für den Fahrtverlauf.
+    static func enrichFully(_ trip: Itinerary) async -> Itinerary {
+        await DBLive.shared.fillTracks(await enrich(trip))
+    }
 
     static func enrich(_ times: [StopTime], near point: GeoPoint?, now: Date = Date()) async -> [StopTime] {
         await DBLive.shared.enrich(await VRRLive.shared.enrich(times, near: point, now: now))

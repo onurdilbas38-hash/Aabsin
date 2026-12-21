@@ -260,7 +260,7 @@ struct JourneyView: View {
         for id in Set(itinerary.transitLegs.compactMap(\.tripId)) {
             if let trip = try? await TransitAPI.shared.trip(id) { fresh[id] = trip }
         }
-        let next = await LiveData.enrich(itinerary.updated(with: fresh)).keepingLive(from: itinerary)
+        let next = await LiveData.enrichFully(itinerary.updated(with: fresh)).keepingLive(from: itinerary)
         guard !Task.isCancelled else { return }
         itinerary = next
         updated = Date()

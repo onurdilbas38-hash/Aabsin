@@ -64,6 +64,8 @@ struct VRRBoard: Decodable, Sendable {
         var infos: [Info]?
         /// Neues Gleis, nur bei der Deutschen Bahn bekannt.
         var platform: String?
+        /// Geplantes Gleis laut DB, auch ohne Live-Daten.
+        var plannedPlatform: String? = nil
 
         var cancelled: Bool {
             isCancelled == true || (realtimeStatus ?? []).contains { $0 == "TRIP_CANCELLED" || $0 == "DEPARTURE_CANCELLED" }
@@ -106,10 +108,15 @@ struct VRRBoard: Decodable, Sendable {
     /// „Gleis 12“, „U-Bahn Gleis 2“ oder „Bstg. 3“ werden zu „12“, „2“, „3“.
     static func cleanPlatform(_ raw: String?) -> String? {
         guard var text = raw?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
-        for word in ["Gleis", "Bussteig", "Bstg.", "Steig", "Bahnsteig", "Platform"] {
-            if let range = text.range(of: word + " ", options: [.backwards, .caseInsensitive]) {
-                text = String(text[range.upperBound...])
-                break
+        // „Gleis Gl. 1“ hat zwei Vorsilben, deshalb so lange kürzen, bis nichts mehr passt.
+        var changed = true
+        while changed {
+            changed = false
+            for word in ["Gleis", "Bussteig", "Bstg.", "Steig", "Bahnsteig", "Platform", "Gl.", "Gl"] {
+                if let range = text.range(of: word + " ", options: [.backwards, .caseInsensitive]) {
+                    text = String(text[range.upperBound...])
+                    changed = true
+                }
             }
         }
         text = text.trimmingCharacters(in: .whitespaces)

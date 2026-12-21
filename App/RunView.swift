@@ -172,7 +172,7 @@ struct RunView: View {
     private func load() async {
         do {
             let found = try await TransitAPI.shared.trip(request.tripId)
-            let live = await LiveData.enrich(found)
+            let live = await LiveData.enrichFully(found)
             trip = trip.map { live.keepingLive(from: $0) } ?? live
             failure = nil
         } catch is CancellationError {
