@@ -16,6 +16,9 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                 }
+                if !AppIconPicker.names.isEmpty {
+                    Section("App-Icon") { AppIconPicker() }
+                }
                 Section("Meine Orte") {
                     ForEach(Shortcut.allCases) { shortcut in
                         Button { editing = shortcut } label: {
