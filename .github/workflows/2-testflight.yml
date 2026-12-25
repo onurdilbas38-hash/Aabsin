@@ -6,7 +6,7 @@ permissions:
 concurrency: testflight
 jobs:
   testflight:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +25,24 @@ jobs:
             *) echo "::error::ASC_KEY_P8 muss den ganzen Text der .p8-Datei enthalten, mit BEGIN- und END-Zeile."; exit 1 ;;
           esac
           printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/key.p8"
+      - name: Eigene Icons entschlüsseln
+        env:
+          ICONS_KEY: ${{ secrets.ICONS_KEY }}
+        run: |
+          set -euo pipefail
+          if [ ! -f Config/icons.enc ]; then echo "Keine eigenen Icons im Repo."; exit 0; fi
+          if [ -z "$ICONS_KEY" ]; then echo "::warning::Das Secret ICONS_KEY fehlt, die App wird ohne eigene Icons gebaut."; exit 0; fi
+          OSSL="$(brew --prefix openssl@3 2>/dev/null || true)/bin/openssl"
+          [ -x "$OSSL" ] || OSSL=openssl
+          if ! "$OSSL" enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env:ICONS_KEY \
+               -in Config/icons.enc -out "$RUNNER_TEMP/icons.tgz"; then
+            echo "::error::ICONS_KEY passt nicht zu Config/icons.enc. Bitte das Secret prüfen."; exit 1
+          fi
+          tar -xzf "$RUNNER_TEMP/icons.tgz" -C App/Assets.xcassets
+          rm -f "$RUNNER_TEMP/icons.tgz"
+          names=$(cd App/Assets.xcassets && ls -d AppIcon-*.appiconset | sed 's/\.appiconset$//' | sort -t- -k2 -n | tr '\n' ' ')
+          echo "Eigene Icons: $names"
+          echo "ALT_ICONS=$names" >> "$GITHUB_ENV"
       - name: Projekt erzeugen
         run: |
           brew install xcodegen
@@ -36,6 +54,7 @@ jobs:
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Aabsin.xcarchive" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}.${{ github.run_attempt }}" \
             AABSIN_REPOSITORY="$GITHUB_REPOSITORY" \
+            AABSIN_ALT_ICONS="${ALT_ICONS:-}" \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log | grep -E "error:|ARCHIVE"
       - name: Signieren und hochladen
         env:
